@@ -18,12 +18,13 @@ namespace kickcat::ENI
             {
                 switch (static_cast<Error>(ev))
                 {
-                    case Error::invalid_position:     { return "AutoIncAddr matches no unique bus position"; }
-                    case Error::missing_phys_addr:    { return "missing PhysAddr";                           }
-                    case Error::unsupported:          { return "not supported by the sequencer";             }
-                    case Error::slave_count_mismatch: { return "slave count differs from the ENI";           }
-                    case Error::identity_mismatch:    { return "slave identity differs from the ENI";        }
-                    case Error::mailbox_mismatch:     { return "mailbox differs from the ENI";               }
+                    case Error::invalid_position:      { return "AutoIncAddr matches no unique bus position"; }
+                    case Error::missing_phys_addr:     { return "missing PhysAddr";                           }
+                    case Error::unsupported:           { return "not supported by the sequencer";             }
+                    case Error::slave_count_mismatch:  { return "slave count differs from the ENI";           }
+                    case Error::identity_mismatch:     { return "slave identity differs from the ENI";        }
+                    case Error::mailbox_mismatch:      { return "mailbox differs from the ENI";               }
+                    case Error::process_data_mismatch: { return "process data differs from the ENI";          }
                 }
                 return "unknown ENI error (" + std::to_string(ev) + ")";
             }
