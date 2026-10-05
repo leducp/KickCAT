@@ -3,6 +3,7 @@
 
 #include <functional>
 #include <memory>
+#include <optional>
 #include <system_error>
 #include <vector>
 
@@ -16,7 +17,7 @@ namespace kickcat::ENI
 {
     /// \brief Configure a bus through the state transitions described by an ENI.
     /// \details Startup commands program the slaves; their SII data is checked against the ENI.
-    ///          The mailbox layout is read back from the programmed registers.
+    ///          Mailbox and process data layouts are read back from the programmed registers.
     class Sequencer
     {
     public:
@@ -33,6 +34,17 @@ namespace kickcat::ENI
         /// \param background called while a Validate polls and after each CoE command, e.g. to cycle the process data before OPERATIONAL
         void requestState(State target, std::function<void()> const& background = [](){});
         State state() const { return state_; }
+
+        /// \return the process image size, known once the ENI programmed the FMMUs (SAFE_OP and above)
+        std::size_t processImageSize() const;
+
+        /// \brief Bind slave input/output to iomap, see Bus::mapProcessImage. Needs SAFE_OP or above,
+        ///        and no Bus::configureMailboxStatusCheck(): an ENI does not program its FMMUs.
+        void mapProcessImage(uint8_t* iomap, std::size_t iomap_size);
+
+        /// \return the DC cycle and shift shared by every DC slave of the ENI, ENOENT without DC
+        result<nanoseconds> cycleTime() const;
+        result<nanoseconds> shiftTime() const;
 
         /// \return the ENI slave driven at a bus position
         ENI::Slave const& slaveAt(std::size_t position) const;
@@ -51,6 +63,7 @@ namespace kickcat::ENI
         void checkIdentity(std::size_t position);
         void checkMailbox(std::size_t position);
         void checkIdentification();
+        void readProcessDataLayout();
 
         Bus& bus_;
         std::shared_ptr<AbstractLink> link_;
@@ -58,10 +71,13 @@ namespace kickcat::ENI
 
         std::vector<std::size_t> eni_of_position_;
         std::vector<std::size_t> position_of_eni_;
+        std::optional<nanoseconds> cycle_time_;
+        std::optional<nanoseconds> shift_time_;
 
         State state_ = State::INIT;
         bool detected_ = false;
         bool handlers_attached_ = false;
+        bool layout_known_ = false;
     };
 }
 
