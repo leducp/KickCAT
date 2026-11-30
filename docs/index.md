@@ -42,7 +42,7 @@ flowchart LR
     Bring a bus to OP and exchange process data from C++ or Python.
 
     [Installation](get-started/installation.md) · [Your first bus](get-started/first-bus.md) ·
-    [The master](developer-guide/architecture/master.md)
+    [Tutorials](tutorials/index.md)
 
 -   :lucide-circuit-board: **Build a slave device**
 

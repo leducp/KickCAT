@@ -68,9 +68,9 @@ namespace kickcat::CoE
             case COMPLETE_ACCESS_UNSUPPORTED:   { return "SDO Complete access not supported for objects of variable length";                           }
             case OBJECT_TOO_BIG:                { return "Object length exceeds mailbox size";                                                         }
             case OBJECT_MAPPED:                 { return "Object mapped to RxPDO, SDO Download blocked";                                               }
-            case OBJECT_DOES_NOT_EXIST:         { return "The object does not exist in the object dictionnary";                                        }
+            case OBJECT_DOES_NOT_EXIST:         { return "The object does not exist in the object dictionary";                                         }
             case OBJECT_CANNOT_BE_MAPPED:       { return "The object cannot be mapped into the PDO";                                                   }
-            case PDO_LENGTH_EXCEEDED:           { return "The number and length of the objects to be mapped would exceed the PDO lenght";              }
+            case PDO_LENGTH_EXCEEDED:           { return "The number and length of the objects to be mapped would exceed the PDO length";              }
             case PARAMETER_INCOMPATIBILITY:     { return "General parameter incompatibility reason";                                                   }
             case INTERNAL_INCOMPATIBILITY:      { return "General internal incompatibility in the device";                                             }
             case HARDWARE_ERROR:                { return "Access failed due to a hardware error";                                                      }
@@ -88,7 +88,7 @@ namespace kickcat::CoE
             case TRANSFER_ABORTED_GENERIC:      { return "Data cannot be transferred or stored to the application";                                    }
             case TRANSFER_ABORTED_LOCAL_CTRL:   { return "Data cannot be transferred or stored to the application because of local control";           }
             case TRANSFER_ABORTED_ESM_STATE:    { return "Data cannot be transferred or stored to the application because of the present device state";}
-            case DICTIONARY_GENERTION_FAILURE:  { return "Object dictionnary dynamic generation fails or no object dictionnary is present";            }
+            case DICTIONARY_GENERTION_FAILURE:  { return "Object dictionary dynamic generation fails or no object dictionary is present";              }
             case NO_DATA_AVAILABLE:             { return "No data available";                                                                          }
 
             default:
