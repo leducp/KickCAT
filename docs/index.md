@@ -57,7 +57,6 @@ against) -- contributions are welcome. See the
 - **scan_topology** -- enumerate slaves and per-port link status
 - **check_network_stability** -- monitor packet loss/corruption over time (Linux)
 - **od_generator** -- generate CoE Object Dictionary code from ESI files
-- **ethercat_gui** -- PySide6 bus monitoring application
 
 See [docs/TOOLS.md](TOOLS.md) for usage.
 
