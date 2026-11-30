@@ -85,7 +85,7 @@ flowchart LR
 
     See how the code is organized, then test and document your changes.
 
-    [Principles](developer-guide/architecture/principles.md) ·
+    [The big picture](developer-guide/architecture/big-picture.md) ·
     [A map of the code](developer-guide/architecture/code-map.md) ·
     [Contributing](developer-guide/contributing/index.md)
 
