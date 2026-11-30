@@ -1,12 +1,14 @@
 # Overview and principles
 
-> Which design rules does KickCAT follow?
->
-> You will learn:
->
-> - where KickCAT runs
-> - why the stack follows these rules
-> - where each rule applies in the code
+!!! abstract "TL;DR"
+    - The application owns the loop and the thread; the stack starts no thread.
+    - The caller owns the memory: the process image, buffers and dictionary.
+    - The core is asynchronous; blocking helpers build on top of it.
+    - Hardware sits behind small, swappable interfaces.
+    - The master and slave share one protocol codebase.
+    - Configuration is checked once, then trusted.
+    - The master reports errors with exceptions; the slave reports them with AL status
+      codes.
 
 ## What KickCAT is
 
@@ -77,9 +79,10 @@ code uses the same interfaces on all targets.
 The emulator replaces the controller and network. The master communicates with the
 same slave stack that runs in firmware.
 
-[Transport](transport.md) lists the sockets,
-[The slave stack](slave.md) the controllers, [Simulation internals](emulation.md) the emulator,
-and [Operating systems and porting](platform.md) the OS layer.
+[The big picture](big-picture.md#the-swappable-boundaries) lists every interface and its
+implementations. [Transport](transport.md) covers the sockets, [The slave stack](slave.md)
+covers the controllers, [Simulation internals](emulation.md) covers the emulator, and
+[Operating systems and porting](platform.md) covers the OS layer.
 
 ## One protocol codebase for both sides
 
