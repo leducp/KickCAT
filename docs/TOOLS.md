@@ -1,7 +1,7 @@
 # Tools and GUIs
 
-KickCAT ships CLI utilities (in `tools/`), two ImGui-based GUIs, and a
-PySide6 application. CLI tools build with the main project; the GUIs are opt-in.
+KickCAT ships CLI utilities (in `tools/`) and two ImGui-based GUIs. CLI tools
+build with the main project; the GUIs are opt-in.
 
 ```bash
 cd build && make -j
@@ -115,14 +115,3 @@ int main()
 You can also write `od_populator.cc` by hand by implementing `CoE::createOD()`.
 See `examples/slave/xmc4800/xmc4800-relax/nuttx/od_populator.cc` and
 `examples/slave/lan9252/freedom-k64f/nuttx/od_populator.cc` for references.
-
-## ethercat_gui (Python, PySide6)
-
-A pure-Python GUI for master bus control, shipped with the Python package.
-
-Requirements: Python 3, PySide6, and the `kickcat` package
-(`pip install -e .` from the project root).
-
-```bash
-python -m tools.ethercat_gui -i enp8s0
-```
