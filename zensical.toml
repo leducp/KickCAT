@@ -18,6 +18,15 @@ nav = [
     { "The ecosystem" = "get-started/ecosystem.md" },
     { "EtherCAT primer" = "get-started/ethercat-primer.md" },
   ] },
+  { "Tutorials" = [
+    { "Overview" = "tutorials/index.md" },
+    { "Master" = [
+      { "Discover the bus" = "tutorials/master/discover.md" },
+      { "Reach OP" = "tutorials/master/operational.md" },
+      { "Run a cyclic loop" = "tutorials/master/cyclic-loop.md" },
+      { "Use the mailbox" = "tutorials/master/mailbox.md" },
+    ] },
+  ] },
   { "User guide" = [
     { "Features" = "user-guide/features.md" },
     { "Building" = "user-guide/building.md" },
