@@ -28,8 +28,8 @@ nav = [
   ] },
   { "Developer guide" = [
     { "Overview" = "developer-guide/index.md" },
-    { "How to read this guide" = "developer-guide/how-to-read.md" },
     { "Architecture" = [
+      { "The big picture" = "developer-guide/architecture/big-picture.md" },
       { "Overview and principles" = "developer-guide/architecture/principles.md" },
       { "A map of the code" = "developer-guide/architecture/code-map.md" },
       { "The master" = "developer-guide/architecture/master.md" },
