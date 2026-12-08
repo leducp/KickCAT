@@ -136,6 +136,7 @@ real-time loop batches datagrams instead; see [the cyclic loop](../developer-gui
 
 ## Next
 
+- Write your own master, step by step: [Tutorials](../tutorials/index.md).
 - Emulate another device: pass any vendor ESI file with `-f`, such as one of
   [Beckhoff's ESI files][beckhoff-esi].
 - Run several slaves in a separate process: see [Simulation](../user-guide/simulation.md).

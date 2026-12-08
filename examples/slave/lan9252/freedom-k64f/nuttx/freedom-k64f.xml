@@ -401,19 +401,19 @@
                   <SubItem>
                     <Name>Product code</Name>
                     <Info>
-                      <DefaultData>01000000</DefaultData>
+                      <DefaultData>DEFEDE00</DefaultData>
                     </Info>
                   </SubItem>
                   <SubItem>
                     <Name>Revision number</Name>
                     <Info>
-                      <DefaultData>01000000</DefaultData>
+                      <DefaultData>015A0000</DefaultData>
                     </Info>
                   </SubItem>
                   <SubItem>
                     <Name>Serial number</Name>
                     <Info>
-                      <DefaultData>CAFEDECA</DefaultData>
+                      <DefaultData>CADEFECA</DefaultData>
                     </Info>
                   </SubItem>
                 </Info>
