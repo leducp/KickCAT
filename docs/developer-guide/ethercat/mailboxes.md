@@ -1,15 +1,11 @@
 # Mailboxes: CoE and FoE
 
-> How does EtherCAT carry messages
-> outside the regular cycle?
->
-> You will learn:
->
-> - when to use a mailbox
-> - how the master checks for a reply
-> - how CoE uses SDOs to access the
->   object dictionary
-> - how FoE transfers files
+!!! abstract "TL;DR"
+    - A mailbox carries data that is not cyclic: configuration, diagnostics and files. It uses
+      two SyncManagers in mailbox mode, one for each direction.
+    - Only the master sends frames, so it polls each slave to know when a reply is waiting.
+    - CoE reads and writes the object dictionary by index and subindex, with SDOs. FoE
+      transfers files, often a firmware update in BOOT.
 
 ## The problem: data that is not cyclic
 
@@ -173,3 +169,5 @@ code.
   [Mailboxes in KickCAT](../architecture/mailboxes.md).
 - Where the object dictionary of a device comes from:
   [Describing a device](device-descriptions.md).
+- The same topic on the [poster][etg-poster]: *CoE*. For full details:
+  [ETG.1000][etg1000].6.

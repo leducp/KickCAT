@@ -1,13 +1,12 @@
 # What is EtherCAT?
 
-> How does EtherCAT exchange machine data?
->
-> You will learn:
->
-> - what a fieldbus does
-> - what a master, a slave, and a cycle are
-> - how one frame serves many devices
-> - which board the examples use
+!!! abstract "TL;DR"
+    - A fieldbus links one controller to many devices and exchanges their data at a fixed
+      rate. One exchange is a cycle.
+    - Only the master sends frames. One frame passes through every slave, and each slave reads
+      and writes its part as the frame goes by.
+    - The examples follow one board, the Freedom K64F: 3 output bytes for an LED, 12 input
+      bytes from two sensors.
 
 ## The problem: one controller, many devices, every millisecond
 
@@ -110,3 +109,5 @@ microcontroller connected to an ESC. See [Overview and principles](../architectu
 
 - What is inside the frame, and how a slave finds its part: [Frames and datagrams](frames-and-datagrams.md).
 - What the ESC does with the frame: [Inside a slave](inside-a-slave.md).
+- The same topic on the [poster][etg-poster]: *Frame processing and examples*. For full
+  details: [ETG.1000][etg1000].1.

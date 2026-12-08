@@ -1,13 +1,10 @@
 # Describing a device: ESI, SII and ENI
 
-> How does a master identify and configure a slave in EtherCAT?
->
-> You will learn:
->
-> - what ESI, SII, and
->   ENI describe
-> - which tools write and read each format
-> - how the example board uses these descriptions
+!!! abstract "TL;DR"
+    - The vendor describes a device in an ESI file, in XML.
+    - An EEPROM tool writes the essentials into the slave as the SII. The ESC reads it at
+      power-on, and the master at startup.
+    - A configuration tool can describe a whole network in an ENI file.
 
 ## The problem: a master meets devices it has never seen
 
@@ -119,3 +116,6 @@ emulated slave. Its ENI parser loads a network configuration into a structure. S
   [From XML to bytes](../architecture/device-descriptions.md).
 - The tools that program an EEPROM and generate an object dictionary:
   [Tools](../../user-guide/tools.md).
+- The same topic on the [poster][etg-poster]: *SubDevice structure and ESC*. For full
+  details: [ETG.2000][etg2000] (ESI), [ETG.2010][etg2010] (SII) and [ETG.2100][etg2100]
+  (ENI).
