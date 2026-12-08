@@ -1,13 +1,12 @@
 # Frames and datagrams
 
-> How does a slave find its data in a frame, and how does the master check the result?
->
-> You will learn:
->
-> - how EtherCAT uses Ethernet frames
-> - what a datagram header contains
-> - the four ways to address a slave
-> - what the WKC tells the master
+!!! abstract "TL;DR"
+    - An EtherCAT frame is an Ethernet frame, EtherType 0x88A4, that carries one or more
+      datagrams.
+    - A datagram is one read, write or read-write. Its command selects the addressing: by
+      position, by station address, broadcast, or logical.
+    - Each slave that serves a datagram increments its WKC. A lower count than expected means
+      that a slave did not take part.
 
 ## The problem: one frame, many readers
 
@@ -140,3 +139,5 @@ into frames and matched when they return.
 
 - What the slave does with a datagram: [Inside a slave](inside-a-slave.md).
 - How the logical address space is built for the process data: [Process data](process-data.md).
+- The same topic on the [poster][etg-poster]: *Frame processing and examples*, with the
+  *Commands* and *Working Counter* tables. For full details: [ETG.1000][etg1000].4.

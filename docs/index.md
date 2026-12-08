@@ -74,9 +74,9 @@ flowchart LR
 
     ---
 
-    These pages explain KickCAT. Keep the ETG poster at hand for the protocol.
+    Learn the essentials in eight short pages, then keep the ETG poster at hand.
 
-    [What is EtherCAT?](developer-guide/ethercat/what-is-ethercat.md) · [Poster][etg-poster] ·
+    [EtherCAT basics](developer-guide/ethercat/index.md) · [Poster][etg-poster] ·
     [Glossary](reference/glossary.md)
 
 -   :lucide-git-pull-request: **Contribute**

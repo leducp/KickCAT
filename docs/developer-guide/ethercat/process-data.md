@@ -1,13 +1,11 @@
 # Process data
 
-> How does the master exchange inputs and outputs with each slave?
->
-> You will learn:
->
-> - how the master and slave name process data
-> - what a PDO, mapping, and assignment are
-> - how a logical datagram reaches several slaves
-> - how the master checks the WKC
+!!! abstract "TL;DR"
+    - Process data is the small, fixed set of inputs and outputs exchanged every cycle.
+    - PDO mapping objects list the values: `0x16xx` for outputs, `0x1Axx` for inputs. The
+      assignment objects `0x1C12` and `0x1C13` attach the PDOs to SyncManagers.
+    - One LRW datagram can serve the whole bus: the FMMUs of each slave pick its bytes from the
+      logical address space. The WKC confirms that every slave took part.
 
 ## The problem: the same small exchange, again and again
 
@@ -138,3 +136,5 @@ in the master's code.
   mappings: [Mailboxes: CoE and FoE](mailboxes.md).
 - How the master builds the process image and runs the cycle:
   [The master](../architecture/master.md).
+- The same topic on the [poster][etg-poster]: *Process data* and *Terminology*. For full
+  details: [ETG.1000][etg1000].6.
