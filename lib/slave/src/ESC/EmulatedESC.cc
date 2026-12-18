@@ -319,9 +319,25 @@ namespace kickcat
                 return to_copy;
             }
             case PDI_WRITE:
-            case ECAT_WRITE:
             {
                 std::memcpy(pos, buffer, to_copy);
+                return to_copy;
+            }
+            case ECAT_WRITE:
+            {
+                // ECAT writes to the receive times only trigger the latch: the data is discarded.
+                bool const hits_receive_times = (address < reg::DC_SYSTEM_TIME)
+                                            and ((address + to_copy) > reg::DC_RECEIVED_TIME);
+                uint8_t receive_times[reg::DC_SYSTEM_TIME - reg::DC_RECEIVED_TIME];
+                if (hits_receive_times)
+                {
+                    std::memcpy(receive_times, memory_.DC, sizeof(receive_times));
+                }
+                std::memcpy(pos, buffer, to_copy);
+                if (hits_receive_times)
+                {
+                    std::memcpy(memory_.DC, receive_times, sizeof(receive_times));
+                }
                 return to_copy;
             }
         }
