@@ -2304,3 +2304,21 @@ TEST_F(DcRingTest, break_handling_leaves_room_for_the_cyclic_datagrams)
     runCycles(3);
     expectDelaysMatchRing({2, 3, 4});
 }
+
+
+TEST_F(DcRingTest, break_moving_without_closing_the_ring_is_located_again)
+{
+    createRing(5);
+    bus_->init();
+    bus_->enableDC(1ms, 0ns, 0ns);
+    net_->setLinkState(1, 2, false);
+    runCycles(5);
+    expectDelaysMatchRing({2, 3, 4});
+
+    // Second fault, then the first one repaired: the ring never closes in between.
+    net_->setLinkState(3, 4, false);
+    runCycles(5);
+    net_->setLinkState(1, 2, true);
+    runCycles(5);
+    expectDelaysMatchRing({4});
+}

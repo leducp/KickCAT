@@ -396,6 +396,8 @@ namespace kickcat
         std::vector<uint8_t> dc_ring_attempts_;       // probes back without an answer from the slave, or lost
         bool dc_ring_open_{false};                    // the delay targets describe the broken ring
         bool dc_ring_locating_{false};
+        std::pair<int32_t, uint16_t> dc_ring_split_{-1, 0};          // FRMW wkc: copy sent on the nominal port, total
+        std::pair<int32_t, uint16_t> dc_ring_split_located_{-1, 0};
         std::vector<nanoseconds> dc_delay_target_;    // per slave system time delay the register shall hold
         std::vector<nanoseconds> dc_delay_written_;   // per slave system time delay the slave acknowledged
         std::vector<uint8_t> dc_delay_acks_;

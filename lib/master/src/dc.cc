@@ -815,6 +815,7 @@ namespace kickcat
                 last_ref_time_valid_ = false;
                 return DatagramState::OK;
             }
+            dc_ring_split_ = {link_->nominalCopyWkc(), wkc};
             last_ref_system_time_ = read;
             last_ref_time_valid_ = true;
             relay_ref_time_ = last_ref_system_time_;
@@ -857,9 +858,11 @@ namespace kickcat
                 dc_delays_pending_ = true;
             }
         }
-        else if (not (dc_ring_open_ or dc_ring_locating_))
+        else if ((not dc_ring_locating_)
+                 and ((not dc_ring_open_) or ((dc_ring_split_.first >= 0) and (dc_ring_split_ != dc_ring_split_located_))))
         {
-            // Break: locate the cut from the ports that lost their link.
+            // Break, or a break that moved (the copies split the slaves differently than when it was located): locate
+            // the cut from the ports that lost their link.
             dc_ring_locating_ = true;
             dc_ring_probe_.assign(slaves_.size(), RingProbe::PENDING);
             dc_ring_attempts_.assign(slaves_.size(), 0);
@@ -965,6 +968,7 @@ namespace kickcat
         {
             dc_ring_locating_ = false;
             dc_ring_open_ = true;
+            dc_ring_split_located_ = dc_ring_split_;
             applyRingBreak();
         }
     }

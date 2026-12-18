@@ -52,6 +52,8 @@ namespace kickcat
 
         bool isRingClosed() const override { return ring_closed_; }
 
+        int32_t nominalCopyWkc() const override { return nominal_copy_wkc_; }
+
         int freeDatagramSlots() const override { return 255 - static_cast<uint8_t>(index_head_ - index_queue_); }
 
         void attachEcatEventCallback(enum EcatEvent event, std::function<void()> callback) override;
@@ -99,6 +101,7 @@ namespace kickcat
         std::function<void(void)> redundancyActivatedCallback_;
         bool is_redundancy_activated_{false};
         bool ring_closed_{false};
+        int32_t nominal_copy_wkc_{-1};
 
         std::shared_ptr<AbstractSocket> socket_nominal_;
         std::shared_ptr<AbstractSocket> socket_redundancy_;
