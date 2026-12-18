@@ -313,6 +313,23 @@ TEST_F(RedundancyIntegration, link_tells_whether_the_ring_is_closed)
     EXPECT_TRUE(link_->isRingClosed());
 }
 
+TEST_F(RedundancyIntegration, link_sees_a_master_cable_cut_as_an_open_ring)
+{
+    runLRWCycle(0x10);
+    ASSERT_TRUE(link_->isRingClosed());
+
+    for (bool redundancy : {false, true})
+    {
+        net_->setMasterLinkState(redundancy, false);
+        runLRWCycle(0x20);
+        EXPECT_FALSE(link_->isRingClosed()) << "redundancy cable " << redundancy;
+
+        net_->setMasterLinkState(redundancy, true);
+        runLRWCycle(0x30);
+        EXPECT_TRUE(link_->isRingClosed()) << "redundancy cable " << redundancy;
+    }
+}
+
 TEST_F(RedundancyIntegration, frmw_read_survives_a_split_on_the_nominal_side)
 {
     // The FRMW reads the addressed slave and writes the payload to all others (the DC drift datagram). Split after

@@ -358,9 +358,9 @@ namespace kickcat
         {
             link_warning("Nominal frame read fail\n");
         }
-        else if ((read_nominal > 0) and sentOnNominalPort(frame_nominal_))
+        else if (read_nominal > 0)
         {
-            ring_closed_ = true;
+            ring_closed_ = sentOnNominalPort(frame_nominal_);
         }
 
         nanoseconds remaining_timeout = deadline - now();
@@ -373,9 +373,9 @@ namespace kickcat
         {
             link_warning("Redundancy frame read fail\n");
         }
-        else if ((read_redundancy > 0) and sentOnNominalPort(frame_redundancy_))
+        else if (read_redundancy > 0)
         {
-            ring_closed_ = false;
+            ring_closed_ = not sentOnNominalPort(frame_redundancy_);
         }
     }
 
