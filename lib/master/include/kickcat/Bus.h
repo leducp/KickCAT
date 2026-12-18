@@ -320,6 +320,7 @@ namespace kickcat
         void locateRingBreak(int& budget);
         void applyRingBreak();
         void writeRingDelays(int& budget);
+        void shiftRelayedDelays(std::vector<nanoseconds>& delays, std::vector<bool> const& relayed);
 
         std::shared_ptr<AbstractLink> link_;
         std::vector<Slave> slaves_;
@@ -376,6 +377,7 @@ namespace kickcat
         uint64_t relay_ref_time_{0};           // reference 0x0910 read by the last answered FRMW...
         nanoseconds relay_stamp_{0};           // ...and the master time its payload was stamped with
         bool relay_valid_{false};
+        nanoseconds dc_prefill_shift_{0};      // taken off the relayed time so that no delay is negative
 
         std::vector<DcPassTiming> dc_forward_;  // last measurement from the nominal port
         std::vector<DcPassTiming> dc_reverse_;  // ring opened at the head, from the redundancy port; empty without a ring

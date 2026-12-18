@@ -58,6 +58,7 @@ namespace kickcat
 
         //-------- Apply propagation delay and system time offset -------//
         dc_reverse_.clear();
+        dc_prefill_shift_ = 0ns;
         dc_ring_open_ = false;
         dc_ring_locating_ = false;
         dc_delays_pending_ = false;
@@ -665,7 +666,7 @@ namespace kickcat
         }
         DcPassTiming const& ref = dc_forward_[reference];
 
-        int relayed = 0;
+        std::vector<bool> relayed(slaves_.size(), false);
         for (std::size_t i = 0; i < slaves_.size(); ++i)
         {
             Slave& slave = slaves_[i];
@@ -696,16 +697,29 @@ namespace kickcat
                 dc_error("DC slave %d: no propagation delay measured from the reference clock\n", slave.address);
                 continue;
             }
-            if (not same_segment)
-            {
-                ++relayed;
-            }
+            relayed[i] = not same_segment;
             slave.delay = timing.epu - ref.epu;
         }
-        if (relayed > 0)
+
+        std::vector<nanoseconds> delays;
+        for (auto const& slave : slaves_)
+        {
+            delays.push_back(slave.delay);
+        }
+        shiftRelayedDelays(delays, relayed);
+        int relayed_count = 0;
+        for (std::size_t i = 0; i < slaves_.size(); ++i)
+        {
+            slaves_[i].delay = delays[i];
+            if (relayed[i])
+            {
+                ++relayed_count;
+            }
+        }
+        if (relayed_count > 0)
         {
             dc_warning("Ring open at DC initialization: the delays of %d DC slaves fed by the redundancy port stay "
-                       "relative to it until DC is enabled on the closed ring\n", relayed);
+                       "relative to it until DC is enabled on the closed ring\n", relayed_count);
         }
 
         // Apply propagation delay to slaves
@@ -783,6 +797,7 @@ namespace kickcat
             // 1 ns off the exact prediction, so that a reference read always differs from the payload as sent.
             raw_now = relay_ref_time_ + static_cast<uint64_t>((now - relay_stamp_).count()) + 1;
         }
+        raw_now -= static_cast<uint64_t>(dc_prefill_shift_.count());
         auto capture_ref = [this, now, raw_now](DatagramHeader const*, uint8_t const* data, uint16_t wkc)
         {
             if (wkc == 0)
@@ -838,6 +853,7 @@ namespace kickcat
                     dc_delay_target_[i] = slaves_[i].delay;
                 }
                 dc_delay_attempts_.assign(slaves_.size(), 0);
+                dc_prefill_shift_ = 0ns;
                 dc_delays_pending_ = true;
             }
         }
@@ -1109,6 +1125,7 @@ namespace kickcat
             }
         }
         nanoseconds origin{0};
+        bool reference_on_head = true;
         if (head.reached[reference] and timed(dc_forward_, head, reference))
         {
             origin = epu(dc_forward_, head, reference);
@@ -1116,6 +1133,7 @@ namespace kickcat
         else if (tail.reached[reference] and timed(dc_reverse_, tail, reference))
         {
             origin = epu(dc_reverse_, tail, reference);
+            reference_on_head = false;
         }
         else
         {
@@ -1123,6 +1141,7 @@ namespace kickcat
             return;
         }
 
+        std::vector<bool> relayed(n, false);
         for (std::size_t i = 0; i < n; ++i)
         {
             if (not slaves_[i].isDCSupport())
@@ -1132,21 +1151,54 @@ namespace kickcat
             if (head.reached[i] and timed(dc_forward_, head, i))
             {
                 dc_delay_target_[i] = epu(dc_forward_, head, i) - origin;
+                relayed[i] = not reference_on_head;
             }
             else if (tail.reached[i] and timed(dc_reverse_, tail, i))
             {
                 dc_delay_target_[i] = epu(dc_reverse_, tail, i) - origin;
+                relayed[i] = reference_on_head;
             }
             else
             {
                 dc_warning("DC slave %d out of reach or untimed on the broken ring: propagation delay unchanged\n",
                            slaves_[i].address);
-                continue;
             }
-            dc_info("DC slave %d delay is %" PRId64 " on the broken ring\n", slaves_[i].address, dc_delay_target_[i].count());
+        }
+        shiftRelayedDelays(dc_delay_target_, relayed);
+
+        for (std::size_t i = 0; i < n; ++i)
+        {
+            if (slaves_[i].isDCSupport())
+            {
+                dc_info("DC slave %d delay is %" PRId64 " on the broken ring\n", slaves_[i].address, dc_delay_target_[i].count());
+            }
         }
         dc_delay_attempts_.assign(n, 0);
         dc_delays_pending_ = true;
+    }
+
+
+    void Bus::shiftRelayedDelays(std::vector<nanoseconds>& delays, std::vector<bool> const& relayed)
+    {
+        // A slave fed by the other master port than the reference may pass the frame before the reference does: its
+        // delay would be negative, which the ESC datasheet gives no meaning to (sec. II 2.15.2.3). The relayed time,
+        // which only those slaves read, is taken earlier by the amount that brings their smallest delay to zero.
+        nanoseconds smallest{0};
+        for (std::size_t i = 0; i < relayed.size(); ++i)
+        {
+            if (relayed[i])
+            {
+                smallest = std::min(smallest, delays[i]);
+            }
+        }
+        dc_prefill_shift_ = -smallest;
+        for (std::size_t i = 0; i < relayed.size(); ++i)
+        {
+            if (relayed[i])
+            {
+                delays[i] += dc_prefill_shift_;
+            }
+        }
     }
 
 

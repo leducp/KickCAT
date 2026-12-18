@@ -2055,7 +2055,7 @@ TEST_F(DcRingTest, master_cable_cuts)
 }
 
 
-TEST_F(DcRingTest, negative_tail_delay)
+TEST_F(DcRingTest, tail_delays_stay_positive)
 {
     // J.p3 -> L (a branch ahead of the ring), J.p1 -> R -> C -> D, the ring closing on D.p1. J and L without DC: the
     // reference clock is R, behind the round trip through L.
@@ -2071,15 +2071,39 @@ TEST_F(DcRingTest, negative_tail_delay)
     bus_->init();
     bus_->enableDC(1ms, 0ns, 0ns);
 
-    // D, fed by the redundancy port, sees the frame before the reference sees the nominal copy. With its port 0
-    // closed J keeps two open ports and no receive times: D's loop through its cut port 0 is untimed, taken as entry
-    // where the emulator places it one forwarding delay later.
+    // D, fed by the redundancy port, sees the frame before the reference sees the nominal copy: a negative delay,
+    // which ESC datasheet sec. II 2.15.2.3 gives no meaning to. The relayed time is taken earlier instead, by the
+    // amount that brings the smallest delay of the redundancy side to zero.
+    // With its port 0 closed J keeps two open ports and no receive times: D's loop through its cut port 0 is untimed,
+    // taken as entry where the emulator places it one forwarding delay later.
     net_->setLinkState(3, 4, false);
     runCycles(3);
-    expectDelaysMatchRing({4}, 2, {0, 1}, 300);
-    EXPECT_LT(delayRegister(4), 0);
+    expectDelaysMatchRing({4}, 2, {0, 1, 4});
+    EXPECT_EQ(0, delayRegister(4));
     runCycles(400);
     EXPECT_LT(worstClockError(0ns, {}, 2, {0, 1}), 1300);
+}
+
+
+TEST_F(DcRingTest, tail_delays_stay_positive_on_a_ring_broken_at_init)
+{
+    createRing(5);
+    disableDC(0);
+    disableDC(1);
+    net_->connect(0, 3, 1, 0);
+    net_->connect(0, 1, 2, 0);
+    net_->connect(2, 1, 3, 0);
+    net_->connect(3, 1, 4, 0);
+    net_->setInjection(0, 0);
+    net_->setSendLatency(false, 1ms);
+    net_->setLinkState(3, 4, false);
+    bus_->init();
+    bus_->enableDC(1ms, 0ns, 0ns);
+
+    // Measured as it is: D's passage from the redundancy port comes before the reference's from the nominal one.
+    EXPECT_EQ(0, delayRegister(4));
+    runCycles(400);
+    EXPECT_LT(worstClockError(0ns, {}, 2, {0, 1}), 1000);
 }
 
 
