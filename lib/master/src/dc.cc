@@ -283,9 +283,20 @@ namespace kickcat
         // Temporary setting: the ESC reopens the port by itself after about 1 s should the master stop here (not on
         // ESC10/ESC20, which lack it: sec. II 2.4.1).
         uint16_t const closed = static_cast<uint16_t>(control | (0x3 << (8 + 2 * port)) | TEMPORARY_LOOP);
+
+        // A loop change applies at the end of the frame (sec. II 2.4.1): the copy sent behind it takes the new path and
+        // may come back on the same port as the first one. A one-datagram exchange takes that extra frame up before a
+        // burst of datagrams would pair it with the wrong copies.
+        auto settle = [this, &slave]()
+        {
+            uint16_t status = 0;
+            readRegister(*link_, slave.address, reg::ESC_DL_STATUS, status);
+        };
+
         try
         {
             writeRegister(*link_, slave.address, reg::ESC_DL_CONTROL, closed);
+            settle();
             latchReceivedTimes(latch_mode);
             fetchDL();
         }
@@ -309,6 +320,7 @@ namespace kickcat
         }
 
         writeRegister(*link_, slave.address, reg::ESC_DL_CONTROL, control);
+        settle();
     }
 
 

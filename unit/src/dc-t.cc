@@ -1785,3 +1785,14 @@ TEST_F(DcRingTest, enable_dc_reopens_a_port_left_closed_by_an_aborted_measuremen
     runCycles(3);
     expectDelaysMatchRing({2, 3, 4});
 }
+
+
+TEST_F(DcRingTest, large_closed_ring_is_measured)
+{
+    // Enough slaves that the delay writes travel in one burst right after the last loop change.
+    createRing(60, 100ns);
+    bus_->init();
+    bus_->enableDC(1ms, 0ns, 0ns);
+    EXPECT_EQ(5900ns, busSlaveOf(59).delay);
+    EXPECT_TRUE(loopsOpen());
+}
