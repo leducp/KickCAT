@@ -149,6 +149,8 @@ namespace kickcat
         ///          The payload is pre-filled with the reference time of the previous FRMW, carried forward by the
         ///          master clock: slaves cut from the reference clock by a ring break receive the redundancy copy
         ///          without the reference read and keep tracking the reference time from it.
+        ///          On a redundancy ring measured by enableDC(), a break or a heal rewrites the propagation delays of
+        ///          the slaves fed by the redundancy port, through datagrams appended to the following cycles.
         ///          Called cyclically during process data exchange, and repeatedly (15 000 times) during
         ///          static drift compensation at DC initialization.
         /// \param  error  Callback invoked when a datagram error occurs
@@ -314,6 +316,9 @@ namespace kickcat
         std::vector<DcPassTiming> timeReceivedTimes() const;
         bool findRingPorts(std::size_t& head, uint8_t& head_port, std::size_t& tail, uint8_t& tail_port);
         void measureRing(std::size_t head, uint8_t head_port);
+        void updateRingDelays();
+        void applyRingBreak();
+        void queueDelay(std::size_t slave, nanoseconds delay);
 
         std::shared_ptr<AbstractLink> link_;
         std::vector<Slave> slaves_;
@@ -374,6 +379,11 @@ namespace kickcat
         std::vector<DcPassTiming> dc_forward_;  // last measurement from the nominal port
         std::vector<DcPassTiming> dc_reverse_;  // ring opened at the head, from the redundancy port; empty without a ring
         nanoseconds dc_closed_loop_{0};         // entry to EPU passage of a slave entered on port 1 with port 0 closed
+        std::vector<std::size_t> dc_ring_rewritten_;  // slaves running on break delays
+        std::vector<DLStatus> dc_ring_status_;        // DL status read to locate a break
+        bool dc_ring_open_{false};                    // break handled
+        bool dc_ring_locating_{false};                // DL status requested to locate a break
+        bool dc_ring_locate_failed_{false};
 
         MailboxStatusFMMU mailbox_status_fmmu_{MailboxStatusFMMU::NONE};
 

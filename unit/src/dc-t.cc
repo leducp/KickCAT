@@ -261,13 +261,14 @@ namespace
 
         // Line of `n` slaves closed into a ring on the tail slave's port 1. Same forwarding delay everywhere: the
         // delay computation assumes identical ESCs (ESC datasheet sec. I 9.1.2.2).
-        void createRing(size_t n)
+        void createRing(size_t n, nanoseconds forwarding_delay = 300ns)
         {
             resetMockClock();
             slaves_ = makeSlaves(n);
             for (auto& s : slaves_)
             {
                 s->loadEeprom(minimalEeprom());
+                s->setForwardingDelay(forwarding_delay);
             }
             net_ = std::make_unique<EmulatedNetwork>(pointers(slaves_));
             net_->setRedundancyInjection(n - 1, 1); // close the ring on the tail slave
@@ -1529,6 +1530,70 @@ TEST_F(DcRingTest, closed_ring_delays_are_measured_on_the_opened_ring)
     EXPECT_TRUE(net_->ringIntact());
     EXPECT_TRUE(link_->isRingClosed());
     EXPECT_TRUE(checkDCSync(*bus_, 10ns));
+}
+
+
+TEST_F(DcRingTest, break_rewrites_the_tail_delays_and_heal_restores_them)
+{
+    createRing(5);
+    bus_->init();
+    bus_->enableDC(1ms, 0ns, 0ns);
+
+    std::vector<int64_t> nominal;
+    for (size_t node = 0; node < slaves_.size(); ++node)
+    {
+        nominal.push_back(delayRegister(node));
+    }
+
+    for (size_t cut = 0; cut + 1 < slaves_.size(); ++cut)
+    {
+        std::vector<size_t> tail;
+        for (size_t node = cut + 1; node < slaves_.size(); ++node)
+        {
+            tail.push_back(node);
+        }
+
+        net_->setLinkState(cut, cut + 1, false);
+        runCycles(3);
+        expectDelaysMatchRing(tail);
+
+        net_->setLinkState(cut, cut + 1, true);
+        runCycles(2);
+        for (size_t node = 0; node < slaves_.size(); ++node)
+        {
+            EXPECT_EQ(nominal[node], delayRegister(node)) << "cut " << cut << " node " << node;
+        }
+    }
+}
+
+
+TEST_F(DcRingTest, tail_keeps_the_reference_time_through_a_break)
+{
+    createRing(5, 2us);     // delays a break changes by several us
+    slaves_[0]->setClockDrift(50.0);    // the reference runs away from the master clock
+    slaves_[1]->setClockDrift(60.0);
+    slaves_[3]->setClockDrift(-80.0);
+    slaves_[4]->setClockDrift(40.0);
+    bus_->init();
+    bus_->enableDC(1ms, 0ns, 0ns);
+    runCycles(10);
+
+    // Residuals: the drift accumulated between two FRMW, several ms apart under the mocked clock.
+    constexpr int64_t BOUND = 1000;
+    EXPECT_LT(worstClockError(0ns, {}), BOUND);
+
+    // The FRMW reaches the tail through the redundancy copy only, one call of the mocked clock (1 ms) after the
+    // nominal copy: that send skew is all the tail lags by once the loop has slewed to it.
+    net_->setLinkState(1, 2, false);
+    runCycles(400);
+    EXPECT_LT(worstClockError(-1ms, {2, 3, 4}), BOUND);
+    runCycles(400);
+    EXPECT_LT(worstClockError(-1ms, {2, 3, 4}), BOUND);
+    EXPECT_TRUE(checkDCSync(*bus_, BOUND * 1ns));
+
+    net_->setLinkState(1, 2, true);
+    runCycles(400);
+    EXPECT_LT(worstClockError(0ns, {}), BOUND);
 }
 
 
