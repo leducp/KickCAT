@@ -97,9 +97,17 @@ namespace kickcat
         }
 
         addDatagramToFrame(index_head_, command, address, data, data_size);
-        callbacks_[index_head_].process = process;
-        callbacks_[index_head_].error = error;
-        callbacks_[index_head_].status = DatagramState::LOST;
+        Callbacks& callback = callbacks_[index_head_];
+        callback.process = process;
+        callback.error = error;
+        callback.status = DatagramState::LOST;
+        callback.rmw_size = 0;
+        bool const read_multiple_write = (command == Command::ARMW) or (command == Command::FRMW);
+        if (read_multiple_write and (data != nullptr) and (data_size <= callback.rmw_payload.size()))
+        {
+            std::memcpy(callback.rmw_payload.data(), data, data_size);
+            callback.rmw_size = data_size;
+        }
         ++index_head_;
 
         if (frame_nominal_.isFull())
@@ -484,9 +492,17 @@ namespace kickcat
             case Command::ARMW:
             case Command::FRMW:
             {
-                // Read data cannot be attributed to a copy from the wkc alone: keep the copy sent on the nominal port,
-                // which returns on the nominal socket once the ring is broken.
-                if ((not sentOnNominalPort(frame_nominal_)) and sentOnNominalPort(frame_redundancy_))
+                // Read data cannot be attributed to a copy from the wkc alone, but only the copy that passed the
+                // addressed slave differs from the payload as sent. Without it, keep the copy sent on the nominal port.
+                Callbacks const& sent = callbacks_[header_nominal->index];
+                if (sent.rmw_size == header_nominal->len)
+                {
+                    if (std::memcmp(data_nominal, sent.rmw_payload.data(), sent.rmw_size) == 0)
+                    {
+                        std::memcpy(data_nominal, data_redundancy, header_nominal->len);
+                    }
+                }
+                else if ((not sentOnNominalPort(frame_nominal_)) and sentOnNominalPort(frame_redundancy_))
                 {
                     std::memcpy(data_nominal, data_redundancy, header_nominal->len);
                 }

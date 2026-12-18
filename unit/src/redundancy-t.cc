@@ -374,6 +374,38 @@ TEST_F(RedundancyIntegration, frmw_read_survives_a_split_on_the_nominal_side)
     }
 }
 
+TEST_F(RedundancyIntegration, frmw_read_survives_a_split_on_either_side)
+{
+    for (size_t i = 0; i < slaves_.size(); ++i)
+    {
+        uint16_t const station = static_cast<uint16_t>(0x1000 + i);
+        slaves_[i]->write(reg::STATION_ADDR, &station, sizeof(station));
+    }
+    net_->setLinkState(0, 1, false);
+
+    // The addressed slave may sit on either side of the break: its read is in the copy it modified.
+    for (uint16_t i = 0; i < slaves_.size(); ++i)
+    {
+        for (size_t j = 0; j < slaves_.size(); ++j)
+        {
+            uint32_t const content = static_cast<uint32_t>(0xC0DE0000 + j);  // the previous FRMW wrote the others
+            slaves_[j]->write(0x0F80, &content, sizeof(content));
+        }
+
+        uint32_t payload = 0x12345678;
+        uint32_t read = 0;
+        auto process = [&](DatagramHeader const*, uint8_t const* data, uint16_t)
+        {
+            std::memcpy(&read, data, sizeof(read));
+            return DatagramState::OK;
+        };
+        link_->addDatagram(Command::FRMW, createAddress(static_cast<uint16_t>(0x1000 + i), 0x0F80), &payload,
+                           sizeof(payload), process, [](DatagramState const&){});
+        link_->processDatagrams();
+        EXPECT_EQ(0xC0DE0000u + i, read) << "slave " << i;
+    }
+}
+
 TEST_F(RedundancyIntegration, brd_split_or_merge_through_link)
 {
     net_->setLinkState(0, 1, false);
