@@ -21,24 +21,10 @@ namespace kickcat
             return 0;
         }
 
-        bool isPhysicalWrite(Command command)
+        // ESC datasheet sec. II 2.15.1.1: other writes to 0x0900 count the WKC without latching.
+        bool latchesReceiveTimes(Command command)
         {
-            switch (command)
-            {
-                case Command::BWR:
-                case Command::BRW:
-                case Command::APWR:
-                case Command::APRW:
-                case Command::FPWR:
-                case Command::FPRW:
-                {
-                    return true;
-                }
-                default:
-                {
-                    return false;
-                }
-            }
+            return (command == Command::BWR) or (command == Command::FPWR);
         }
 
         // Cable propagation delay between two ESCs. Kept at zero for now: the per-ESC
@@ -362,7 +348,7 @@ namespace kickcat
             }
 
             uint16_t offset = static_cast<uint16_t>(header->address >> 16);
-            bool latch = isPhysicalWrite(header->command) and (offset == reg::DC_RECEIVED_TIME);
+            bool latch = latchesReceiveTimes(header->command) and (offset == reg::DC_RECEIVED_TIME);
 
             for (size_t i = 0; i < order->size(); ++i)
             {
