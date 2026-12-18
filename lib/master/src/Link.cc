@@ -481,10 +481,20 @@ namespace kickcat
                 }
                 break;
             }
+            case Command::ARMW:
+            case Command::FRMW:
+            {
+                // Read data cannot be attributed to a copy from the wkc alone: keep the copy sent on the nominal port,
+                // which returns on the nominal socket once the ring is broken.
+                if ((not sentOnNominalPort(frame_nominal_)) and sentOnNominalPort(frame_redundancy_))
+                {
+                    std::memcpy(data_nominal, data_redundancy, header_nominal->len);
+                }
+                break;
+            }
             default:
             {
-                // Write commands echo the sent payload, identical in both copies; ARMW/FRMW read
-                // data cannot be attributed to a copy from the wkc alone. Keep the nominal copy.
+                // Write commands echo the sent payload, identical in both copies: keep the nominal copy.
                 break;
             }
         }
