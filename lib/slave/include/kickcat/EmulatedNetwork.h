@@ -49,6 +49,10 @@ namespace kickcat
         // Break or heal the cable between a master port and the slave it is plugged in.
         void setMasterLinkState(bool redundancy, bool up);
 
+        // Time a frame takes from the master to the wire of a master port, added to the instant it is routed: models
+        // the latency of the master's send path.
+        void setSendLatency(bool redundancy, nanoseconds latency) { send_latency_[redundancy] = latency; }
+
         // Route a received frame through the slaves in physical order. `redundancy`
         // selects the tail injection path (meaningful only when redundancy is set).
         // Returns false when the frame is lost at a closed port or an ESC destroyed it (circulating flag already set
@@ -129,6 +133,7 @@ namespace kickcat
 
         std::vector<uint8_t> loop_;              // per node loop settings in force, sampled at rebuild
         nanoseconds loop_revert_at_{nanoseconds::max()};
+        std::array<nanoseconds, 2> send_latency_{};
         bool lost_nominal_ = false;              // frame lost at a closed port
         bool lost_redundancy_ = false;
 

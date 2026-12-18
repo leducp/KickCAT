@@ -477,7 +477,7 @@ namespace kickcat
             loop_written = loop_written or writesLoopControl(header);
             if ((latch or timed) and (not has_base))
             {
-                base = since_ecat_epoch();
+                base = since_ecat_epoch() + send_latency_[redundancy];
                 has_base = true;
             }
 

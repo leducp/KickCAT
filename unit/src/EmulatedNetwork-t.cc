@@ -786,3 +786,30 @@ TEST(EmulatedNetwork, master_cable_cut_loops_the_ring_back_at_the_slave)
     EXPECT_FALSE(net.ringIntact());
     EXPECT_EQ((std::vector<size_t>{0, 1, 2}), discoverOrder(net, slaves, false, 3));
 }
+
+TEST(EmulatedNetwork, send_latency_delays_the_receive_times_of_one_port)
+{
+    auto slaves = makeSlaves(3);
+    EmulatedNetwork net(pointers(slaves));
+    net.setRedundancyInjection(2, 1);
+    net.setLinkState(0, 1, false);
+    uint16_t const station = 0x1000;
+    slaves[2]->write(reg::STATION_ADDR, &station, sizeof(station));
+
+    auto latch = [&]()
+    {
+        Frame frame;
+        uint8_t dummy = 0;
+        frame.addDatagram(0, Command::FPWR, createAddress(station, reg::DC_RECEIVED_TIME), &dummy, sizeof(dummy));
+        frame.finalize();
+        nanoseconds const routed = since_ecat_epoch();
+        net.route(frame, true);
+        uint32_t entry = 0;
+        slaves[2]->read(static_cast<uint16_t>(reg::DC_RECEIVED_TIME + 4), &entry, sizeof(entry));
+        return static_cast<int64_t>(entry) - static_cast<int64_t>(static_cast<uint32_t>(routed.count()));
+    };
+
+    int64_t const prompt = latch();
+    net.setSendLatency(true, 2500ns);
+    EXPECT_EQ(prompt + 2500, latch());
+}
