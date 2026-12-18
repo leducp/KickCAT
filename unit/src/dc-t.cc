@@ -219,6 +219,15 @@ namespace
     };
 
 
+    // Bus exposing what the cyclic FRMW captured.
+    class ProbeBus final : public Bus
+    {
+    public:
+        using Bus::Bus;
+        bool referenceCaptured() const { return last_ref_time_valid_; }
+    };
+
+
     // Bus over a single in-process segment (LoopbackSocket).
     class DcBusTest : public testing::Test
     {
@@ -2100,10 +2109,11 @@ TEST_F(DcRingTest, tail_error_follows_the_send_skew_between_the_master_ports)
         return (slaves_[3]->systemTimeAt(instant) - slaves_[0]->systemTimeAt(instant)).count();
     };
 
-    // A constant skew between the two ports: the tail lags by exactly that much, the master cannot see it.
+    // A constant skew between the two ports: the tail lags by that much, less the 1 ns added to the prefill. The
+    // master cannot see it.
     net_->setSendLatency(true, 2500ns);
     runCycles(10);
-    EXPECT_EQ(-2500, tailError());
+    EXPECT_EQ(-2499, tailError());
 
     // Send latency jitter on both ports, uniform over [0, 2 us): the relay carries it into the tail sample by sample
     // (the emulated time loop applies each difference up to 4 us at once, a real ESC filters it).
@@ -2155,4 +2165,29 @@ TEST_F(DcRingTest, lost_final_reopen_is_retried)
     EXPECT_NO_THROW(bus_->enableDC(1ms, 0ns, 0ns));
     EXPECT_EQ(0, nominal->drop_remaining);
     EXPECT_TRUE(loopsOpen());
+}
+
+
+TEST_F(DcRingTest, frmw_answer_without_the_reference_is_no_reference_reading)
+{
+    createRing(5);
+    auto nominal = std::make_shared<DropFilterSocket>(socket_nominal_);
+    link_ = std::make_shared<Link>(nominal, socket_redundancy_, [](){});
+    auto probe = std::make_unique<ProbeBus>(link_);
+    ProbeBus& bus = *probe;
+    bus_ = std::move(probe);
+    bus_->configureWaitLatency(0ns, 0ns);
+    bus_->init();
+    bus_->enableDC(1ms, 0ns, 0ns);
+    net_->setLinkState(1, 2, false);
+    runCycles(5);
+    EXPECT_TRUE(bus.referenceCaptured());
+
+    // The copy through the reference lost: only the tail's copy returns, written by slaves that did not read.
+    nominal->target_command = Command::FRMW;
+    nominal->target_offset = reg::DC_SYSTEM_TIME;
+    nominal->drop_remaining = 1;
+    runCycles(1);
+    EXPECT_EQ(0, nominal->drop_remaining);
+    EXPECT_FALSE(bus.referenceCaptured());
 }

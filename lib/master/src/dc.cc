@@ -778,9 +778,10 @@ namespace kickcat
         // cycle loop.
         if (relay_valid_)
         {
-            raw_now = relay_ref_time_ + static_cast<uint64_t>((now - relay_stamp_).count());
+            // 1 ns off the exact prediction, so that a reference read always differs from the payload as sent.
+            raw_now = relay_ref_time_ + static_cast<uint64_t>((now - relay_stamp_).count()) + 1;
         }
-        auto capture_ref = [this, now](DatagramHeader const*, uint8_t const* data, uint16_t wkc)
+        auto capture_ref = [this, now, raw_now](DatagramHeader const*, uint8_t const* data, uint16_t wkc)
         {
             if (wkc == 0)
             {
@@ -788,7 +789,16 @@ namespace kickcat
                 dc_error("Invalid working counter:  %" PRIu16 "\n", wkc);
                 return DatagramState::INVALID_WKC;
             }
-            std::memcpy(&last_ref_system_time_, data, sizeof(uint64_t));
+
+            // Writers count in the wkc too: the payload coming back as sent means no copy passed the reference.
+            uint64_t read = 0;
+            std::memcpy(&read, data, sizeof(uint64_t));
+            if (read == raw_now)
+            {
+                last_ref_time_valid_ = false;
+                return DatagramState::OK;
+            }
+            last_ref_system_time_ = read;
             last_ref_time_valid_ = true;
             relay_ref_time_ = last_ref_system_time_;
             relay_stamp_ = now;
