@@ -242,37 +242,45 @@ namespace kickcat
 
                 for (std::size_t root : roots_)
                 {
-                    std::size_t target = firstTimed(root);
-                    if (target != NOT_TIMED)
-                    {
-                        visit(target, 0ns, root);
-                    }
+                    start(root);
                 }
             }
 
             static constexpr std::size_t NOT_TIMED = static_cast<std::size_t>(-1);
             static constexpr nanoseconds MAX_DELTA = nanoseconds(uint64_t(1) << 31);
 
-            // Segment (root index) the EPU time of a slave is relative to, NOT_TIMED if it could not be timed.
+            // Segment the EPU time of a slave is relative to, NOT_TIMED if it could not be timed.
             std::size_t segment(std::size_t i) const { return segment_[i]; }
             nanoseconds epu(std::size_t i) const { return epu_[i]; }
 
         private:
-            // Slaves without receive times on a single path forward like a wire: time the first DC slave behind them.
-            std::size_t firstTimed(std::size_t node) const
+            // Slaves without receive times on a single path forward like a wire: skip to the first slave that is
+            // timed, a leaf or a junction.
+            std::size_t wireEnd(std::size_t node) const
             {
-                while (not slaves_[node].hasReceiveTimes())
+                while ((not slaves_[node].hasReceiveTimes()) and (children_[node].size() == 1))
                 {
-                    if (children_[node].size() != 1)
-                    {
-                        return NOT_TIMED;
-                    }
                     node = children_[node][0].second;
                 }
                 return node;
             }
 
-            void visit(std::size_t node, nanoseconds entry_time, std::size_t root)
+            // Time a subtree from an unknown instant: its EPU times are only comparable among themselves.
+            void start(std::size_t node)
+            {
+                std::size_t const end = wireEnd(node);
+                if (slaves_[end].hasReceiveTimes())
+                {
+                    visit(end, 0ns, segments_++);
+                    return;
+                }
+                for (auto const& [port, child] : children_[end])
+                {
+                    start(child);
+                }
+            }
+
+            void visit(std::size_t node, nanoseconds entry_time, std::size_t segment)
             {
                 Slave const& slave = slaves_[node];
                 uint8_t const entry = entry_[node];
@@ -280,13 +288,14 @@ namespace kickcat
                 uint32_t const ecat = static_cast<uint32_t>(slave.dc_ecat_received_time.count());
                 uint32_t const in   = static_cast<uint32_t>(slave.dc_received_time[entry].count());
                 epu_[node] = entry_time + nanoseconds(static_cast<uint32_t>(ecat - in));
-                segment_[node] = root;
+                segment_[node] = segment;
 
                 for (auto const& [port, child] : children_[node])
                 {
-                    std::size_t const target = firstTimed(child);
-                    if (target == NOT_TIMED)
+                    std::size_t const target = wireEnd(child);
+                    if (not slaves_[target].hasReceiveTimes())
                     {
+                        start(child);
                         continue;
                     }
 
@@ -295,10 +304,11 @@ namespace kickcat
                     nanoseconds const span = slaves_[target].receiveSpan(entry_[target]);
                     if ((round_trip >= MAX_DELTA) or (span >= MAX_DELTA) or (span > round_trip))
                     {
-                        continue; // receive times that do not describe a round trip (closed ring)
+                        start(target); // receive times that do not describe a round trip (closed ring)
+                        continue;
                     }
                     nanoseconds const link = (round_trip - span) / 2;
-                    visit(target, entry_time + slave.receiveDelta(entry, previous) + link, root);
+                    visit(target, entry_time + slave.receiveDelta(entry, previous) + link, segment);
                 }
             }
 
@@ -308,6 +318,7 @@ namespace kickcat
             std::vector<std::size_t> roots_;
             std::vector<nanoseconds> epu_;
             std::vector<std::size_t> segment_;
+            std::size_t segments_{0};
         };
     }
 

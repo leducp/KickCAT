@@ -14,6 +14,7 @@ namespace kickcat
         constexpr std::size_t MAX_SOLUTIONS = 16;
         constexpr std::size_t SEARCH_BUDGET = 1000000;
         constexpr nanoseconds MAX_DELTA = nanoseconds(uint64_t(1) << 31);
+        constexpr std::size_t NO_CHILD = static_cast<std::size_t>(-1);
 
         uint8_t orderIndex(uint8_t port)
         {
@@ -95,6 +96,7 @@ namespace kickcat
         {
             std::vector<Item> stack;
             std::vector<Link> links;
+            std::vector<std::size_t> first_child;
         };
 
         // Enumerates the wirings that produce the scan order: each slave appears at its EPU passage, after the
@@ -110,12 +112,20 @@ namespace kickcat
                 {
                     timed_.push_back(use_receive_times and slave.hasReceiveTimes());
                 }
+
+                untimed_junction_from_.resize(slaves_.size() + 1, false);
+                for (std::size_t i = slaves_.size(); i > 0; --i)
+                {
+                    bool const junction = (not timed_[i - 1]) and (slaves_[i - 1].countOpenPorts() > 2);
+                    untimed_junction_from_[i - 1] = junction or untimed_junction_from_[i];
+                }
             }
 
             void run()
             {
                 State state;
                 state.links.resize(slaves_.size(), Link{0, 0, 0});
+                state.first_child.resize(slaves_.size(), NO_CHILD);
                 explore(std::move(state), 0);
             }
 
@@ -147,25 +157,43 @@ namespace kickcat
                 return candidates;
             }
 
-            bool linkFits(std::vector<Link> const& links, std::size_t parent, uint8_t port, std::size_t child) const
+            // Lower bound of the time the frame spends behind `child`: slaves without receive times on a single path
+            // forward like a wire, so the span of the first timed slave behind them still bounds the branch.
+            std::optional<nanoseconds> spanBehind(State const& state, std::size_t child) const
+            {
+                std::size_t node = child;
+                while (not timed_[node])
+                {
+                    int const open = slaves_[node].countOpenPorts();
+                    if (open == 1)
+                    {
+                        return 0ns;
+                    }
+                    if ((open != 2) or (state.first_child[node] == NO_CHILD))
+                    {
+                        return std::nullopt;
+                    }
+                    node = state.first_child[node];
+                }
+                return slaves_[node].receiveSpan(state.links[node].entry);
+            }
+
+            bool linkFits(State const& state, std::size_t parent, uint8_t port, std::size_t child) const
             {
                 if (not timed_[parent])
                 {
                     return true;
                 }
 
-                nanoseconds span{0};
-                if (timed_[child])
-                {
-                    span = slaves_[child].receiveSpan(links[child].entry);
-                }
-                else if (slaves_[child].countOpenPorts() != 1)
+                std::optional<nanoseconds> const behind = spanBehind(state, child);
+                if (not behind)
                 {
                     return true;
                 }
+                nanoseconds const span = *behind;
 
                 Slave const& p = slaves_[parent];
-                uint8_t const entry = links[parent].entry;
+                uint8_t const entry = state.links[parent].entry;
                 nanoseconds const round_trip = p.receiveDelta(p.previousOpenPort(entry, port), port);
                 if ((round_trip >= MAX_DELTA) or (span >= MAX_DELTA))
                 {
@@ -176,12 +204,16 @@ namespace kickcat
 
             bool attach(State& state, std::size_t parent, uint8_t port, std::size_t child) const
             {
-                if (not linkFits(state.links, parent, port, child))
+                if (not linkFits(state, parent, port, child))
                 {
                     return false;
                 }
                 state.links[child].parent = parent;
                 state.links[child].parent_port = port;
+                if (state.first_child[parent] == NO_CHILD)
+                {
+                    state.first_child[parent] = child;
+                }
                 return true;
             }
 
@@ -211,6 +243,30 @@ namespace kickcat
                 auto const first = state.stack.begin() + static_cast<std::ptrdiff_t>(index + 1);
                 state.stack.erase(first, first + static_cast<std::ptrdiff_t>(count));
                 state.stack[index].complete = true;
+                return true;
+            }
+
+            // The subtree right above a pending slave becomes its first branch, or a later slave takes it and then
+            // stands in its place with a subtree that contains it: either way, a first branch too short for it
+            // never fits. Only a later junction without receive times escapes the bound.
+            bool viable(State const& state, std::size_t next) const
+            {
+                if (untimed_junction_from_[next])
+                {
+                    return true;
+                }
+                for (std::size_t i = 0; i + 1 < state.stack.size(); ++i)
+                {
+                    Item const& item = state.stack[i];
+                    Item const& above = state.stack[i + 1];
+                    if ((not item.complete) and above.complete)
+                    {
+                        if (not linkFits(state, item.slave, item.shape.post[0], above.slave))
+                        {
+                            return false;
+                        }
+                    }
+                }
                 return true;
             }
 
@@ -254,7 +310,7 @@ namespace kickcat
                     while (true)
                     {
                         auto popped = pop(work, slave, shape);
-                        if (popped)
+                        if (popped and viable(*popped, slave + 1))
                         {
                             options.push_back(std::move(*popped));
                         }
@@ -367,6 +423,7 @@ namespace kickcat
 
             std::vector<Slave> const& slaves_;
             std::vector<bool> timed_;
+            std::vector<bool> untimed_junction_from_;
             std::size_t budget_{SEARCH_BUDGET};
         };
     }
