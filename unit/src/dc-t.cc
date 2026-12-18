@@ -256,14 +256,21 @@ namespace
     protected:
         void SetUp() override
         {
+            createRing(3);
+        }
+
+        // Line of `n` slaves closed into a ring on the tail slave's port 1. Same forwarding delay everywhere: the
+        // delay computation assumes identical ESCs (ESC datasheet sec. I 9.1.2.2).
+        void createRing(size_t n)
+        {
             resetMockClock();
-            slaves_ = makeSlaves(3);
+            slaves_ = makeSlaves(n);
             for (auto& s : slaves_)
             {
                 s->loadEeprom(minimalEeprom());
             }
             net_ = std::make_unique<EmulatedNetwork>(pointers(slaves_));
-            net_->setRedundancyInjection(2, 1); // close the ring on the tail slave
+            net_->setRedundancyInjection(n - 1, 1); // close the ring on the tail slave
 
             socket_nominal_    = std::make_shared<PhysicalSocket>(*net_, NIC::NOMINAL);
             socket_redundancy_ = std::make_shared<PhysicalSocket>(*net_, NIC::REDUNDANCY);
@@ -286,6 +293,80 @@ namespace
                 }
             }
             throw std::runtime_error("no bus slave at this station address");
+        }
+
+        void runCycles(int count)
+        {
+            for (int i = 0; i < count; ++i)
+            {
+                bus_->processDataWrite(noop);
+            }
+        }
+
+        template<typename T>
+        T readEsc(size_t node, uint16_t address)
+        {
+            T value{};
+            slaves_[node]->read(address, &value, sizeof(T));
+            return value;
+        }
+
+        int64_t delayRegister(size_t node)
+        {
+            return static_cast<int32_t>(readEsc<uint32_t>(node, reg::DC_SYSTEM_TIME_DELAY));
+        }
+
+        int64_t epu(size_t node)
+        {
+            return static_cast<int64_t>(readEsc<uint64_t>(node, reg::DC_ECAT_RECEIVED_TIME));
+        }
+
+        int64_t receiveTime(size_t node, uint8_t port)
+        {
+            return readEsc<uint32_t>(node, static_cast<uint16_t>(reg::DC_RECEIVED_TIME + 4 * port));
+        }
+
+        // Ground truth on the ring as it is now: latch, then time every EPU passage from the master port that fed it
+        // (head port 0 of node 0, tail port 1 of the last node), the reference being node 0 unless `reference` says.
+        // Both copies leave the master together, so the delay of a slave fed by the redundancy port is its passage
+        // from that port minus the reference passage from the nominal port. Drift free slaves only: the latched
+        // local times then share one time base.
+        void expectDelaysMatchRing(std::vector<size_t> const& tail, size_t reference = 0)
+        {
+            bus_->fetchReceivedTimes();
+            size_t const last = slaves_.size() - 1;
+            auto fromPort = [&](size_t node)
+            {
+                bool const fed_by_tail = std::find(tail.begin(), tail.end(), node) != tail.end();
+                if (fed_by_tail)
+                {
+                    return epu(node) - receiveTime(last, 1);
+                }
+                return epu(node) - receiveTime(0, 0);
+            };
+            int64_t const ref = fromPort(reference);
+            for (size_t node = 0; node < slaves_.size(); ++node)
+            {
+                EXPECT_EQ(fromPort(node) - ref, delayRegister(node)) << "node " << node;
+            }
+        }
+
+        // Every DC slave against the reference clock, at one instant.
+        int64_t worstClockError(nanoseconds bias_of_tail, std::vector<size_t> const& tail)
+        {
+            nanoseconds const instant = since_ecat_epoch();
+            nanoseconds const ref = slaves_[0]->systemTimeAt(instant);
+            int64_t worst = 0;
+            for (size_t node = 1; node < slaves_.size(); ++node)
+            {
+                nanoseconds error = slaves_[node]->systemTimeAt(instant) - ref;
+                if (std::find(tail.begin(), tail.end(), node) != tail.end())
+                {
+                    error -= bias_of_tail;
+                }
+                worst = std::max(worst, static_cast<int64_t>(abs(error.count())));
+            }
+            return worst;
         }
 
         std::vector<std::unique_ptr<EmulatedESC>> slaves_;
@@ -1425,6 +1506,45 @@ TEST(DcTopologyTest, closed_ring_never_hides_a_reversed_slave)
     TopologyLink const& x = topology.at(address[1]);
     bool const placed_right = (x.parent == address[0]) and (x.parent_port == 3) and (x.entry_port == 1);
     EXPECT_TRUE(placed_right or x.ambiguous);
+}
+
+
+TEST_F(DcRingTest, closed_ring_delays_are_measured_on_the_opened_ring)
+{
+    createRing(5);
+    bus_->init();
+    ASSERT_TRUE(link_->isRingClosed());
+    bus_->enableDC(1ms, 0ns, 0ns);
+
+    // Delays of the line the ring becomes with the tail port closed: what the last measurement latched.
+    for (size_t node = 0; node < slaves_.size(); ++node)
+    {
+        EXPECT_EQ(epu(node) - epu(0), busSlaveOf(node).delay.count()) << "node " << node;
+        EXPECT_EQ(epu(node) - epu(0), delayRegister(node)) << "node " << node;
+        EXPECT_EQ(0, readEsc<uint16_t>(node, reg::ESC_DL_CONTROL) & 0xFF02) << "node " << node << ": loop not reopened";
+    }
+    EXPECT_EQ(1200ns, busSlaveOf(4).delay);
+
+    runCycles(2);
+    EXPECT_TRUE(net_->ringIntact());
+    EXPECT_TRUE(link_->isRingClosed());
+    EXPECT_TRUE(checkDCSync(*bus_, 10ns));
+}
+
+
+TEST_F(DcRingTest, ring_broken_before_init_times_each_side_from_its_master_port)
+{
+    createRing(5);
+    net_->setLinkState(2, 3, false);
+    bus_->init();
+    ASSERT_FALSE(link_->isRingClosed());
+    bus_->enableDC(1ms, 0ns, 0ns);
+    expectDelaysMatchRing({3, 4});
+
+    slaves_[0]->setClockDrift(50.0);
+    slaves_[4]->setClockDrift(-40.0);
+    runCycles(800);
+    EXPECT_LT(worstClockError(-1ms, {3, 4}), 1000);
 }
 
 

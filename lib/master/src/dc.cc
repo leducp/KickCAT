@@ -9,6 +9,15 @@
 
 namespace kickcat
 {
+    namespace
+    {
+        constexpr uint8_t PROCESSING_DIRECTION = 0;    // receive time latch mode 0x0936
+        constexpr uint8_t FORWARDING_DIRECTION = 1;
+        constexpr uint16_t TEMPORARY_LOOP = 1 << 1;    // ESC DL control 0x0100[1]
+        constexpr uint8_t PORT_ORDER[4] = {0, 3, 1, 2};
+    }
+
+
     void Bus::sync(Timer& timer) const
     {
         if (last_ref_time_valid_)
@@ -44,13 +53,37 @@ namespace kickcat
         relay_valid_ = false;
 
         //-------- Apply propagation delay and system time offset -------//
+        dc_reverse_.clear();
+
+        std::size_t head = 0;
+        std::size_t tail = 0;
+        uint8_t head_port = 0;
+        uint8_t tail_port = 0;
+        bool const ring = link_->isRingClosed() and findRingPorts(head, head_port, tail, tail_port);
+        if (ring)
+        {
+            measureRing(head, head_port);
+        }
+
         // Trigger latch time on received registers whenever the frame pass by the port 0-3.
         // Master time is sampled before sending the latch frame: the offsets are computed
         // against the latched receive times, sampling after the round trip would inflate
         // every offset by one full round trip.
         nanoseconds now = since_ecat_epoch();
-        fetchReceivedTimes();
+        if (ring)
+        {
+            // Ring opened at the tail: a line from the nominal port.
+            fetchReceivedTimesWithPortClosed(slaves_[tail], tail_port, PROCESSING_DIRECTION);
+        }
+        else
+        {
+            fetchReceivedTimes();
+        }
         computePropagationDelay(now);
+        if (ring)
+        {
+            fetchDL(); // the delays were computed on the opened ring, the bus runs on the closed one
+        }
         applyMasterTime();
 
         //------------------ Static drift compensation ------------------//
@@ -148,10 +181,15 @@ namespace kickcat
 
     void Bus::fetchReceivedTimes()
     {
-        // ET1200 latches correctly only in the mode matching the measurement direction (processing here): ESC
-        // datasheet sec. I 9.1.2.1 prescribes this write to all slaves; others ignore it (0 is the safe value).
-        uint8_t processing_direction = 0;
-        broadcastWrite(reg::DC_RECEIVE_TIME_LATCH_MODE, &processing_direction, sizeof(processing_direction));
+        latchReceivedTimes(PROCESSING_DIRECTION);
+    }
+
+
+    void Bus::latchReceivedTimes(uint8_t latch_mode)
+    {
+        // ET1200 latches correctly only in the mode matching the measurement direction: ESC datasheet sec. I 9.1.2.1
+        // prescribes this write to all slaves; others ignore it.
+        broadcastWrite(reg::DC_RECEIVE_TIME_LATCH_MODE, &latch_mode, sizeof(latch_mode));
 
         uint8_t dummy = 0;
         broadcastWrite(reg::DC_RECEIVED_TIME, &dummy, 1);
@@ -227,6 +265,131 @@ namespace kickcat
     }
 
 
+    void Bus::fetchReceivedTimesWithPortClosed(Slave& slave, uint8_t port, uint8_t latch_mode)
+    {
+        uint16_t control = 0;
+        readRegister(*link_, slave.address, reg::ESC_DL_CONTROL, control);
+        control = static_cast<uint16_t>(control & ~TEMPORARY_LOOP);
+
+        // Temporary setting: the ESC reopens the port by itself after about 1 s should the master stop here.
+        uint16_t const closed = static_cast<uint16_t>(control | (0x3 << (8 + 2 * port)) | TEMPORARY_LOOP);
+        writeRegister(*link_, slave.address, reg::ESC_DL_CONTROL, closed);
+
+        latchReceivedTimes(latch_mode);
+        fetchDL();
+
+        writeRegister(*link_, slave.address, reg::ESC_DL_CONTROL, control);
+    }
+
+
+    bool Bus::findRingPorts(std::size_t& head, uint8_t& head_port, std::size_t& tail, uint8_t& tail_port)
+    {
+        // Receive times latched on a closed ring describe no wiring: rebuild it from the scan and the port states.
+        for (auto& slave : slaves_)
+        {
+            for (auto& time : slave.dc_received_time)
+            {
+                time = 0ns;
+            }
+            slave.dc_ecat_received_time = 0ns;
+        }
+        std::unordered_map<uint16_t, TopologyLink> topology = getTopology(slaves_);
+
+        std::unordered_map<uint16_t, std::size_t> index;
+        for (std::size_t i = 0; i < slaves_.size(); ++i)
+        {
+            index[slaves_[i].address] = i;
+        }
+
+        std::vector<uint8_t> wired(slaves_.size(), 0);
+        int roots = 0;
+        for (std::size_t i = 0; i < slaves_.size(); ++i)
+        {
+            TopologyLink const& link = topology.at(slaves_[i].address);
+            wired[i] = static_cast<uint8_t>(wired[i] | (1 << link.entry_port));
+            if (link.parent == slaves_[i].address)
+            {
+                head = i;
+                head_port = link.entry_port;
+                ++roots;
+            }
+            else
+            {
+                std::size_t const parent = index.at(link.parent);
+                wired[parent] = static_cast<uint8_t>(wired[parent] | (1 << link.parent_port));
+            }
+        }
+
+        // The ring closes on the only open port that leads to no slave.
+        int free_ports = 0;
+        for (std::size_t i = 0; i < slaves_.size(); ++i)
+        {
+            uint8_t const free = static_cast<uint8_t>(slaves_[i].openPorts() & ~wired[i]);
+            for (uint8_t port = 0; port < 4; ++port)
+            {
+                if (free & (1 << port))
+                {
+                    tail = i;
+                    tail_port = port;
+                    ++free_ports;
+                }
+            }
+        }
+
+        if ((roots == 1) and (free_ports == 1))
+        {
+            return true;
+        }
+        dc_warning("Redundancy ring without a single port pair to open it: propagation delays measured on the closed ring\n");
+        return false;
+    }
+
+
+    void Bus::measureRing(std::size_t head, uint8_t head_port)
+    {
+        // Ring opened at the head: a line fed from the redundancy port, measured in forwarding direction
+        // (ESC datasheet sec. I 9.1.2.1).
+        fetchReceivedTimesWithPortClosed(slaves_[head], head_port, FORWARDING_DIRECTION);
+        dc_reverse_ = timeReceivedTimes();
+
+        // The head went through the loop a cut slave takes on a break: entered on port 1, port 0 closed. Without its
+        // timing the EPU passage is taken right behind port 0, as when it is open.
+        dc_closed_loop_ = 0ns;
+        DcPassTiming const& loop = dc_reverse_[head];
+        if ((head_port == 0) and loop.timed)
+        {
+            dc_closed_loop_ = loop.epu - loop.port_time[loop.previousOpenPort(0)];
+        }
+    }
+
+
+    uint8_t Bus::DcPassTiming::previousOpenPort(uint8_t port) const
+    {
+        uint8_t start = 0;
+        for (uint8_t i = 0; i < 4; ++i)
+        {
+            if (PORT_ORDER[i] == entry)
+            {
+                start = i;
+            }
+        }
+        uint8_t previous = entry;
+        for (uint8_t k = 1; k < 4; ++k)
+        {
+            uint8_t const next = PORT_ORDER[(start + k) % 4];
+            if (next == port)
+            {
+                break;
+            }
+            if (open & (1 << next))
+            {
+                previous = next;
+            }
+        }
+        return previous;
+    }
+
+
     namespace
     {
         // Frame walk over the bus tree, timing each DC slave's EPU passage from the entry of its segment
@@ -239,6 +402,7 @@ namespace kickcat
                 , entry_(slaves.size(), 0)
                 , children_(slaves.size())
                 , epu_(slaves.size(), 0ns)
+                , entry_time_(slaves.size(), 0ns)
                 , segment_(slaves.size(), NOT_TIMED)
             {
                 std::unordered_map<uint16_t, std::size_t> index;
@@ -263,7 +427,7 @@ namespace kickcat
 
                 for (std::size_t root : roots_)
                 {
-                    start(root);
+                    start(root, true);
                 }
             }
 
@@ -281,6 +445,18 @@ namespace kickcat
                 return epu_[i];
             }
 
+            // Walk time the frame enters the slave.
+            nanoseconds entry(std::size_t i) const
+            {
+                return entry_time_[i];
+            }
+
+            // The segment of a timed slave starts with the frame entering a master port.
+            bool fromMaster(std::size_t i) const
+            {
+                return from_master_[segment_[i]];
+            }
+
         private:
             // Slaves without receive times on a single path forward like a wire: skip to the first slave that is
             // timed, a leaf or a junction.
@@ -294,17 +470,18 @@ namespace kickcat
             }
 
             // Time a subtree from an unknown instant: its EPU times are only comparable among themselves.
-            void start(std::size_t node)
+            void start(std::size_t node, bool from_master)
             {
                 std::size_t const end = wireEnd(node);
                 if (slaves_[end].hasReceiveTimes())
                 {
+                    from_master_.push_back(from_master and (end == node));
                     visit(end, 0ns, segments_++);
                     return;
                 }
                 for (auto const& [port, child] : children_[end])
                 {
-                    start(child);
+                    start(child, false);
                 }
             }
 
@@ -316,6 +493,7 @@ namespace kickcat
                 uint32_t const ecat = static_cast<uint32_t>(slave.dc_ecat_received_time.count());
                 uint32_t const in   = static_cast<uint32_t>(slave.dc_received_time[entry].count());
                 epu_[node] = entry_time + nanoseconds(static_cast<uint32_t>(ecat - in));
+                entry_time_[node] = entry_time;
                 segment_[node] = segment;
 
                 for (auto const& [port, child] : children_[node])
@@ -323,7 +501,7 @@ namespace kickcat
                     std::size_t const target = wireEnd(child);
                     if (not slaves_[target].hasReceiveTimes())
                     {
-                        start(child);
+                        start(child, false);
                         continue;
                     }
 
@@ -332,7 +510,7 @@ namespace kickcat
                     nanoseconds const span = slaves_[target].receiveSpan(entry_[target]);
                     if ((round_trip >= MAX_DELTA) or (span >= MAX_DELTA) or (span > round_trip))
                     {
-                        start(target); // receive times that do not describe a round trip (closed ring)
+                        start(target, false); // receive times that do not describe a round trip (closed ring)
                         continue;
                     }
                     nanoseconds const link = (round_trip - span) / 2;
@@ -345,15 +523,58 @@ namespace kickcat
             std::vector<std::vector<std::pair<uint8_t, std::size_t>>> children_;
             std::vector<std::size_t> roots_;
             std::vector<nanoseconds> epu_;
+            std::vector<nanoseconds> entry_time_;
             std::vector<std::size_t> segment_;
+            std::vector<bool> from_master_;
             std::size_t segments_{0};
         };
     }
 
-    void Bus::computePropagationDelay(nanoseconds master_time)
+    std::vector<Bus::DcPassTiming> Bus::timeReceivedTimes() const
     {
         std::unordered_map<uint16_t, TopologyLink> topology = getTopology(slaves_);
         FrameWalk walk(slaves_, topology);
+
+        std::unordered_map<uint16_t, std::size_t> index;
+        for (std::size_t i = 0; i < slaves_.size(); ++i)
+        {
+            index[slaves_[i].address] = i;
+        }
+
+        std::vector<DcPassTiming> timings(slaves_.size());
+        for (std::size_t i = 0; i < slaves_.size(); ++i)
+        {
+            Slave const& slave = slaves_[i];
+            TopologyLink const& link = topology.at(slave.address);
+            DcPassTiming& timing = timings[i];
+            timing.parent = index.at(link.parent);
+            timing.parent_port = link.parent_port;
+            timing.entry = link.entry_port;
+            timing.ambiguous = link.ambiguous;
+            timing.open = slave.openPorts();
+            timing.segment = walk.segment(i);
+            timing.timed = (timing.segment != FrameWalk::NOT_TIMED);
+            if (not timing.timed)
+            {
+                continue;
+            }
+            timing.from_master = walk.fromMaster(i);
+            timing.epu = walk.epu(i);
+            for (uint8_t port = 0; port < 4; ++port)
+            {
+                if (timing.open & (1 << port))
+                {
+                    timing.port_time[port] = walk.entry(i) + slave.receiveDelta(timing.entry, port);
+                }
+            }
+        }
+        return timings;
+    }
+
+
+    void Bus::computePropagationDelay(nanoseconds master_time)
+    {
+        dc_forward_ = timeReceivedTimes();
 
         std::size_t reference = 0;
         for (std::size_t i = 0; i < slaves_.size(); ++i)
@@ -363,7 +584,9 @@ namespace kickcat
                 reference = i;
             }
         }
+        DcPassTiming const& ref = dc_forward_[reference];
 
+        int relayed = 0;
         for (std::size_t i = 0; i < slaves_.size(); ++i)
         {
             Slave& slave = slaves_[i];
@@ -375,22 +598,35 @@ namespace kickcat
             slave.dc_time_offset = master_time - slave.dc_ecat_received_time;
             slave.delay = 0ns;
 
-            TopologyLink const& link = topology.at(slave.address);
-            if (link.entry_port != 0)
+            DcPassTiming const& timing = dc_forward_[i];
+            if (timing.entry != 0)
             {
-                dc_info("DC slave %d is entered through port %d\n", slave.address, link.entry_port);
+                dc_info("DC slave %d is entered through port %d\n", slave.address, timing.entry);
             }
-            if (link.ambiguous)
+            if (timing.ambiguous)
             {
                 dc_warning("DC slave %d: several wirings match the scan, its propagation delay may be wrong\n", slave.address);
             }
 
-            if ((walk.segment(i) == FrameWalk::NOT_TIMED) or (walk.segment(i) != walk.segment(reference)))
+            // On a broken ring both frame copies leave the master together: a slave fed by the other master port
+            // takes the reference time the master relays in the FRMW prefill (sendDriftCompensation()).
+            bool const same_segment = timing.timed and ref.timed and (timing.segment == ref.segment);
+            bool const other_port = timing.timed and ref.timed and timing.from_master and ref.from_master;
+            if (not (same_segment or other_port))
             {
                 dc_error("DC slave %d: no propagation delay measured from the reference clock\n", slave.address);
                 continue;
             }
-            slave.delay = walk.epu(i) - walk.epu(reference);
+            if (not same_segment)
+            {
+                ++relayed;
+            }
+            slave.delay = timing.epu - ref.epu;
+        }
+        if (relayed > 0)
+        {
+            dc_warning("Ring open at DC initialization: the delays of %d DC slaves fed by the redundancy port stay "
+                       "relative to it until DC is enabled on the closed ring\n", relayed);
         }
 
         // Apply propagation delay to slaves

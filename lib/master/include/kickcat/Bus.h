@@ -1,6 +1,7 @@
 #ifndef KICKCAT_BUS_H
 #define KICKCAT_BUS_H
 
+#include <array>
 #include <vector>
 
 #include "kickcat/Error.h"
@@ -49,7 +50,11 @@ namespace kickcat
         void init(nanoseconds watchdog = 100ms);
 
         /// \brief Enable Distributed Clock
-        /// \details  Shall be called in PRE-OP, but some slaves needs a call in INIT
+        /// \details  Shall be called in PRE-OP, but some slaves needs a call in INIT.
+        ///           On a closed redundancy ring the propagation delays are measured twice with the ring opened
+        ///           (ESC DL control loop settings): from the nominal port with the port facing the redundancy one
+        ///           closed, and from the redundancy port with the port facing the nominal one closed. The second
+        ///           measurement gives the delays the slaves cut from the nominal port take on a cable break.
         /// \param    cycle_time    Duration of the slave cycle time
         /// \param    shift_cycle   When the DC SYNC0 shall be generated in the cycle
         /// \param    start_delay   Delay before activating the DC cycle
@@ -284,9 +289,31 @@ namespace kickcat
         void configureFMMUs();
         void configureMailboxFMMUs();
 
+        // DC timings of one propagation delay measurement, per slave in bus order.
+        struct DcPassTiming
+        {
+            bool timed{false};
+            std::size_t segment{0};         // EPU passages of one segment share their time origin
+            bool from_master{false};        // the segment origin is the frame entering through a master port
+            std::size_t parent{0};          // own index when linked to the master
+            uint8_t parent_port{0};
+            uint8_t entry{0};
+            uint8_t open{0};                // open ports during the measurement
+            bool ambiguous{false};
+            nanoseconds epu{0};
+            std::array<nanoseconds, 4> port_time{};  // frame received at each open port, segment origin
+
+            uint8_t previousOpenPort(uint8_t port) const;
+        };
+
         // DC helpers
         void computePropagationDelay(nanoseconds master_time); // Master time (ref point is EtherCAT epoch, NOT UNIX epoch)
         void applyMasterTime();
+        void latchReceivedTimes(uint8_t latch_mode);
+        void fetchReceivedTimesWithPortClosed(Slave& slave, uint8_t port, uint8_t latch_mode);
+        std::vector<DcPassTiming> timeReceivedTimes() const;
+        bool findRingPorts(std::size_t& head, uint8_t& head_port, std::size_t& tail, uint8_t& tail_port);
+        void measureRing(std::size_t head, uint8_t head_port);
 
         std::shared_ptr<AbstractLink> link_;
         std::vector<Slave> slaves_;
@@ -343,6 +370,10 @@ namespace kickcat
         uint64_t relay_ref_time_{0};           // reference 0x0910 read by the last answered FRMW...
         nanoseconds relay_stamp_{0};           // ...and the master time its payload was stamped with
         bool relay_valid_{false};
+
+        std::vector<DcPassTiming> dc_forward_;  // last measurement from the nominal port
+        std::vector<DcPassTiming> dc_reverse_;  // ring opened at the head, from the redundancy port; empty without a ring
+        nanoseconds dc_closed_loop_{0};         // entry to EPU passage of a slave entered on port 1 with port 0 closed
 
         MailboxStatusFMMU mailbox_status_fmmu_{MailboxStatusFMMU::NONE};
 
