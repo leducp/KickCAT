@@ -102,10 +102,13 @@ namespace kickcat
         callback.error = error;
         callback.status = DatagramState::LOST;
         callback.rmw_size = 0;
-        bool const read_multiple_write = (command == Command::ARMW) or (command == Command::FRMW);
-        if (read_multiple_write and (data != nullptr) and (data_size <= callback.rmw_payload.size()))
+        if ((command == Command::FRMW) and (data_size <= callback.rmw_payload.size()))
         {
-            std::memcpy(callback.rmw_payload.data(), data, data_size);
+            callback.rmw_payload.fill(0);
+            if (data != nullptr)
+            {
+                std::memcpy(callback.rmw_payload.data(), data, data_size);
+            }
             callback.rmw_size = data_size;
         }
         ++index_head_;
@@ -492,8 +495,9 @@ namespace kickcat
             case Command::ARMW:
             case Command::FRMW:
             {
-                // Read data cannot be attributed to a copy from the wkc alone, but only the copy that passed the
-                // addressed slave differs from the payload as sent. Without it, keep the copy sent on the nominal port.
+                // Read data cannot be attributed to a copy from the wkc alone. FRMW reads one slave: only the copy that
+                // passed it differs from the payload as sent. Otherwise (ARMW positions count on each side, so both
+                // copies read a slave; FRMW payload over 8 bytes) keep the copy sent on the nominal port.
                 Callbacks const& sent = callbacks_[header_nominal->index];
                 if (sent.rmw_size == header_nominal->len)
                 {

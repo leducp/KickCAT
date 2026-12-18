@@ -406,6 +406,47 @@ TEST_F(RedundancyIntegration, frmw_read_survives_a_split_on_either_side)
     }
 }
 
+TEST_F(RedundancyIntegration, read_multiple_write_merge_on_a_split_ring)
+{
+    for (size_t i = 0; i < slaves_.size(); ++i)
+    {
+        uint16_t const station = static_cast<uint16_t>(0x1000 + i);
+        slaves_[i]->write(reg::STATION_ADDR, &station, sizeof(station));
+    }
+    net_->setLinkState(0, 1, false);
+
+    auto fill = [this]()
+    {
+        for (size_t j = 0; j < slaves_.size(); ++j)
+        {
+            uint32_t const content = static_cast<uint32_t>(0xC0DE0000 + j);
+            slaves_[j]->write(0x0F80, &content, sizeof(content));
+        }
+    };
+    uint32_t read = 0;
+    auto process = [&read](DatagramHeader const*, uint8_t const* data, uint16_t)
+    {
+        std::memcpy(&read, data, sizeof(read));
+        return DatagramState::OK;
+    };
+
+    // ARMW position 0: each copy counts positions on its own side and reads a different slave. The position the
+    // master meant counts from the nominal port.
+    fill();
+    uint32_t payload = 0x12345678;
+    link_->addDatagram(Command::ARMW, createAddress(0, 0x0F80), &payload, sizeof(payload), process,
+                       [](DatagramState const&){});
+    link_->processDatagrams();
+    EXPECT_EQ(0xC0DE0000u, read);
+
+    // FRMW without payload: the read is still found in the copy that differs from the zeros sent.
+    fill();
+    link_->addDatagram(Command::FRMW, createAddress(0x1002, 0x0F80), nullptr, sizeof(uint32_t), process,
+                       [](DatagramState const&){});
+    link_->processDatagrams();
+    EXPECT_EQ(0xC0DE0002u, read);
+}
+
 TEST_F(RedundancyIntegration, brd_split_or_merge_through_link)
 {
     net_->setLinkState(0, 1, false);
