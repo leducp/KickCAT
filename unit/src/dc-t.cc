@@ -1934,7 +1934,8 @@ TEST_F(DcRingTest, break_handling_spreads_its_datagrams_over_cycles)
         nominal->sent.clear();
         runCycles(1);
         int const ring = nominal->count(Command::FPRD, reg::ESC_DL_STATUS)
-                       + nominal->count(Command::FPWR, reg::DC_SYSTEM_TIME_DELAY);
+                       + nominal->count(Command::FPWR, reg::DC_SYSTEM_TIME_DELAY)
+                       + nominal->count(Command::FPWR, reg::DC_SPEED_CNT_START);
         most = std::max(most, ring);
     }
     EXPECT_LE(most, 16);
@@ -1944,6 +1945,24 @@ TEST_F(DcRingTest, break_handling_spreads_its_datagrams_over_cycles)
         tail.push_back(node);
     }
     expectDelaysMatchRing(tail);
+}
+
+
+TEST_F(DcRingTest, delay_rewrites_reset_the_time_loop_filters)
+{
+    createRing(5);
+    auto redundancy = std::make_shared<CountingSocket>(socket_redundancy_);
+    relink(socket_nominal_, redundancy);
+    bus_->init();
+    bus_->enableDC(1ms, 0ns, 0ns);
+
+    // ESC datasheet sec. II 2.15.2.3: speed counter start is written after the system time delay changes.
+    redundancy->sent.clear();
+    net_->setLinkState(1, 2, false);
+    runCycles(5);
+    int const delays = redundancy->count(Command::FPWR, reg::DC_SYSTEM_TIME_DELAY);
+    EXPECT_GE(delays, 1);
+    EXPECT_EQ(delays, redundancy->count(Command::FPWR, reg::DC_SPEED_CNT_START));
 }
 
 

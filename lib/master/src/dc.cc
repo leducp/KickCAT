@@ -15,6 +15,7 @@ namespace kickcat
         constexpr uint8_t FORWARDING_DIRECTION = 1;
         constexpr uint16_t TEMPORARY_LOOP = 1 << 1;    // ESC DL control 0x0100[1]
         constexpr uint8_t PORT_ORDER[4] = {0, 3, 1, 2};
+        constexpr uint16_t SPEED_COUNTER_START = 0x1000;
         constexpr int RING_DATAGRAMS_PER_CYCLE = 16;    // break handling datagrams appended to one cyclic frame
     }
 
@@ -100,6 +101,7 @@ namespace kickcat
             dc_delay_target_.push_back(slave.delay);
         }
         dc_delay_written_ = dc_delay_target_;
+        dc_delay_acks_.assign(slaves_.size(), 0);
         applyMasterTime();
 
         //------------------ Static drift compensation ------------------//
@@ -112,7 +114,7 @@ namespace kickcat
         //    once the speed counter start (0x0930) is rewritten, which resets the filters.
         uint16_t filter_settings = 0x0c00;
         broadcastWrite(reg::DC_TIME_FILTER, &filter_settings, sizeof(filter_settings));
-        uint16_t reset = 0x1000;
+        uint16_t reset = SPEED_COUNTER_START;
         broadcastWrite(reg::DC_SPEED_CNT_START, &reset, sizeof(uint16_t));
 
         // 2. Send multiple FRMW drift compensation frames (15000 from the doc)
@@ -871,27 +873,42 @@ namespace kickcat
                 continue;
             }
             pending = true;
-            if (budget == 0)
+            if (budget < 2)
             {
                 continue;
             }
-            --budget;
+            budget -= 2;
 
-            // Kept for the next cycles until acknowledged: a lost write must not leave a wrong delay behind.
+            // Acknowledged once both the delay and the speed counter start that resets the loop filters after it
+            // (ESC datasheet sec. II 2.15.2.3) are.
             nanoseconds const delay = dc_delay_target_[i];
-            auto process = [this, i, delay](DatagramHeader const*, uint8_t const*, uint16_t wkc)
+            dc_delay_acks_[i] = 0;
+            auto process_delay = [this, i](DatagramHeader const*, uint8_t const*, uint16_t wkc)
             {
                 if (wkc != 1)
+                {
+                    return DatagramState::INVALID_WKC;
+                }
+                dc_delay_acks_[i] = 1;
+                return DatagramState::OK;
+            };
+            auto process_reset = [this, i, delay](DatagramHeader const*, uint8_t const*, uint16_t wkc)
+            {
+                if ((wkc != 1) or (dc_delay_acks_[i] != 1))
                 {
                     return DatagramState::INVALID_WKC;
                 }
                 dc_delay_written_[i] = delay;
                 return DatagramState::OK;
             };
+            auto retry = [](DatagramState const&) {};
 
             uint32_t const raw_delay = static_cast<uint32_t>(delay.count()); // two's complement: the ESC compares 32 bits
+            uint16_t const speed_counter_start = SPEED_COUNTER_START;
             link_->addDatagram(Command::FPWR, createAddress(slaves_[i].address, reg::DC_SYSTEM_TIME_DELAY), &raw_delay,
-                               sizeof(raw_delay), process, [](DatagramState const&) {});
+                               sizeof(raw_delay), process_delay, retry);
+            link_->addDatagram(Command::FPWR, createAddress(slaves_[i].address, reg::DC_SPEED_CNT_START),
+                               &speed_counter_start, sizeof(speed_counter_start), process_reset, retry);
         }
         dc_delays_pending_ = pending;
     }
