@@ -176,10 +176,9 @@ TEST(EmulatedNetwork, receive_time_latch_only_on_addressed_escs)
             s->write(reg::DC_RECEIVED_TIME, sentinel, sizeof(sentinel));
         }
 
-        // Payload equals the sentinel: the emulator stores ECAT write data in 0x0900.
-        uint32_t payload = SENTINEL;
+        uint8_t dummy = 0;
         Frame frame;
-        frame.addDatagram(0, command, createAddress(adp, reg::DC_RECEIVED_TIME), &payload, sizeof(payload));
+        frame.addDatagram(0, command, createAddress(adp, reg::DC_RECEIVED_TIME), &dummy, sizeof(dummy));
         frame.finalize();
         net.route(frame);
 
@@ -210,10 +209,9 @@ TEST(EmulatedNetwork, receive_time_latch_leaves_closed_ports_untouched)
             s->write(reg::DC_RECEIVED_TIME, sentinel, sizeof(sentinel));
         }
 
-        // Payload equals the sentinel: the emulator stores ECAT write data in 0x0900.
-        uint32_t payload = SENTINEL;
+        uint8_t dummy = 0;
         Frame frame;
-        frame.addDatagram(0, Command::BWR, createAddress(0, reg::DC_RECEIVED_TIME), &payload, sizeof(payload));
+        frame.addDatagram(0, Command::BWR, createAddress(0, reg::DC_RECEIVED_TIME), &dummy, sizeof(dummy));
         frame.finalize();
         net.route(frame);
 
