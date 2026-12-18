@@ -74,6 +74,11 @@ namespace
         {
             if ((drop_remaining != 0) and matches(data, size))
             {
+                if (skip_remaining > 0)
+                {
+                    --skip_remaining;
+                    return inner_->write(data, size);
+                }
                 if (drop_remaining > 0)
                 {
                     --drop_remaining;
@@ -86,6 +91,7 @@ namespace
         Command  target_command{Command::NOP};
         uint16_t target_offset{0};
         int      drop_remaining{0};     // -1: drop forever
+        int      skip_remaining{0};     // matching frames let through before dropping
 
     private:
         bool matches(void const* data, int32_t size)
@@ -2100,4 +2106,26 @@ TEST_F(DcRingTest, tail_error_follows_the_send_skew_between_the_master_ports)
     }
     EXPECT_LT(worst, JITTER);
     EXPECT_LT(std::sqrt(squares / SAMPLES), JITTER / 2.0);  // difference of two uniform latencies: JITTER / sqrt(6)
+}
+
+
+TEST_F(DcRingTest, lost_final_reopen_is_retried)
+{
+    createRing(5);
+    auto nominal = std::make_shared<DropFilterSocket>(socket_nominal_);
+    auto redundancy = std::make_shared<DropFilterSocket>(socket_redundancy_);
+    relink(nominal, redundancy);
+    bus_->init();
+
+    // DL control writes: head close, head reopen, tail close, tail reopen. Lose the tail reopen once on both ports.
+    for (auto filter : {nominal, redundancy})
+    {
+        filter->target_command = Command::FPWR;
+        filter->target_offset = reg::ESC_DL_CONTROL;
+        filter->skip_remaining = 3;
+        filter->drop_remaining = 1;
+    }
+    EXPECT_NO_THROW(bus_->enableDC(1ms, 0ns, 0ns));
+    EXPECT_EQ(0, nominal->drop_remaining);
+    EXPECT_TRUE(loopsOpen());
 }

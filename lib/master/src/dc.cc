@@ -302,6 +302,23 @@ namespace kickcat
             readRegister(*link_, slave.address, reg::ESC_DL_STATUS, status);
         };
 
+        auto reopen = [this, &slave, control]()
+        {
+            constexpr int REOPEN_ATTEMPTS = 3;
+            for (int attempt = 0; attempt < REOPEN_ATTEMPTS; ++attempt)
+            {
+                try
+                {
+                    writeRegister(*link_, slave.address, reg::ESC_DL_CONTROL, control);
+                    return true;
+                }
+                catch (ErrorDatagram const&)
+                {
+                }
+            }
+            return false;
+        };
+
         try
         {
             writeRegister(*link_, slave.address, reg::ESC_DL_CONTROL, closed);
@@ -312,23 +329,17 @@ namespace kickcat
         catch (...)
         {
             // The close may have taken effect even though its answer was lost.
-            constexpr int REOPEN_ATTEMPTS = 3;
-            for (int attempt = 0; attempt < REOPEN_ATTEMPTS; ++attempt)
+            if (not reopen())
             {
-                try
-                {
-                    writeRegister(*link_, slave.address, reg::ESC_DL_CONTROL, control);
-                    break;
-                }
-                catch (...)
-                {
-                    dc_error("Slave %d: port %d still closed after a failed DC measurement\n", slave.address, port);
-                }
+                dc_error("Slave %d: port %d still closed after a failed DC measurement\n", slave.address, port);
             }
             throw;
         }
 
-        writeRegister(*link_, slave.address, reg::ESC_DL_CONTROL, control);
+        if (not reopen())
+        {
+            THROW_ERROR("Port closed for the DC measurement could not be reopened");
+        }
         settle();
     }
 
