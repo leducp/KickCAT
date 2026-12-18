@@ -1,5 +1,7 @@
 #include "kickcat/EmulatedNetwork.h"
 
+#include <algorithm>
+
 namespace kickcat
 {
     namespace
@@ -19,24 +21,10 @@ namespace kickcat
             return 0;
         }
 
-        bool isPhysicalWrite(Command command)
+        // ESC datasheet sec. II 2.15.1.1: other writes to 0x0900 count the WKC without latching.
+        bool latchesReceiveTimes(Command command)
         {
-            switch (command)
-            {
-                case Command::BWR:
-                case Command::BRW:
-                case Command::APWR:
-                case Command::APRW:
-                case Command::FPWR:
-                case Command::FPRW:
-                {
-                    return true;
-                }
-                default:
-                {
-                    return false;
-                }
-            }
+            return (command == Command::BWR) or (command == Command::FPWR);
         }
 
         // Cable propagation delay between two ESCs. Kept at zero for now: the per-ESC
@@ -175,6 +163,7 @@ namespace kickcat
         visited[node] = true;
 
         recv_offset_[node][entry_port] = t_in;
+        recv_reached_[node][entry_port] = true;
         if (entry_port == 0)
         {
             epu_offset_[node] = t_in; // EPU sits right behind port 0 reception
@@ -198,6 +187,7 @@ namespace kickcat
                 nanoseconds t_child_out = buildReceiveTimes(port.peer_node, port.peer_port, t, visited);
                 t = t_child_out + CABLE_DELAY;
                 recv_offset_[node][p] = t;   // frame received back from the child branch
+                recv_reached_[node][p] = true;
                 if (p == 0)
                 {
                     epu_offset_[node] = t;   // EPU passage on the way back through port 0
@@ -293,7 +283,10 @@ namespace kickcat
             walkFrame(redundancy_node_, redundancy_port_, order_redundancy_, exit_node, exit_port, budget);
         }
 
+        latching_hop_.assign(std::max(order_nominal_.size(), order_redundancy_.size()), false);
+
         recv_offset_.assign(n, std::array<nanoseconds, PORT_COUNT>{});
+        recv_reached_.assign(n, std::array<bool, PORT_COUNT>{});
         epu_offset_.assign(n, 0ns);
         std::vector<bool> visited_time(n, false);
         if (has_nominal)
@@ -303,6 +296,8 @@ namespace kickcat
         if (has_redundancy)
         {
             buildReceiveTimes(redundancy_node_, redundancy_port_, 0ns, visited_time);
+            // The redundant copy enters here even when the nominal walk already visited the node.
+            recv_reached_[redundancy_node_][redundancy_port_] = true;
         }
 
         computeDlStatus();
@@ -313,13 +308,17 @@ namespace kickcat
     {
         // Receive times latch the slave's local clock: a drifting slave latches
         // drifted timestamps, which is what the master's offset computation consumes.
+        // A port no frame enters keeps its previous value.
         EmulatedESC* esc = nodes_[node].esc;
-        uint32_t ports_raw[PORT_COUNT];
         for (uint8_t p = 0; p < PORT_COUNT; ++p)
         {
-            ports_raw[p] = static_cast<uint32_t>(esc->localClock(base + recv_offset_[node][p]).count());
+            if (not recv_reached_[node][p])
+            {
+                continue;
+            }
+            uint32_t raw = static_cast<uint32_t>(esc->localClock(base + recv_offset_[node][p]).count());
+            esc->write(static_cast<uint16_t>(reg::DC_RECEIVED_TIME + p * sizeof(raw)), &raw, sizeof(raw));
         }
-        esc->write(reg::DC_RECEIVED_TIME, ports_raw, sizeof(ports_raw));
 
         uint64_t epu = static_cast<uint64_t>(esc->localClock(base + epu_offset_[node]).count());
         esc->write(reg::DC_ECAT_RECEIVED_TIME, &epu, sizeof(epu));
@@ -349,10 +348,11 @@ namespace kickcat
             }
 
             uint16_t offset = static_cast<uint16_t>(header->address >> 16);
-            bool latch = isPhysicalWrite(header->command) and (offset == reg::DC_RECEIVED_TIME);
+            bool latch = latchesReceiveTimes(header->command) and (offset == reg::DC_RECEIVED_TIME);
 
-            for (auto const& hop : *order)
+            for (size_t i = 0; i < order->size(); ++i)
             {
+                Hop const& hop = (*order)[i];
                 if (hop.port0_closed)
                 {
                     if (header->circulating)
@@ -364,7 +364,10 @@ namespace kickcat
                     }
                     header->circulating = 1;
                 }
+                uint16_t wkc_before = *wkc;
                 nodes_[hop.node].esc->processDatagram(header, data, wkc);
+                // A WKC increment is the ESC's own address match: only addressed ESCs latch.
+                latching_hop_[i] = latch and (*wkc != wkc_before);
             }
 
             if (destroyed)
@@ -375,9 +378,12 @@ namespace kickcat
             if (latch)
             {
                 nanoseconds base = since_ecat_epoch();
-                for (auto const& hop : *order)
+                for (size_t i = 0; i < order->size(); ++i)
                 {
-                    writeReceiveTimes(hop.node, base);
+                    if (latching_hop_[i])
+                    {
+                        writeReceiveTimes((*order)[i].node, base);
+                    }
                 }
             }
         }
