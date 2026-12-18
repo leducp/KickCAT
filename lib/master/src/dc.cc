@@ -58,6 +58,12 @@ namespace kickcat
         dc_ring_open_ = false;
         dc_ring_locating_ = false;
 
+        // Back to automatic loops (as init() sets them): a measurement aborted less than ~1 s ago may have left a port
+        // closed, the ring would look broken. The DL status read sees the ring as it is then.
+        uint8_t const auto_loops = 0;
+        broadcastWrite(reg::ESC_DL_PORT, &auto_loops, sizeof(auto_loops));
+        fetchDL();
+
         std::size_t head = 0;
         std::size_t tail = 0;
         uint8_t head_port = 0;
@@ -274,12 +280,33 @@ namespace kickcat
         readRegister(*link_, slave.address, reg::ESC_DL_CONTROL, control);
         control = static_cast<uint16_t>(control & ~TEMPORARY_LOOP);
 
-        // Temporary setting: the ESC reopens the port by itself after about 1 s should the master stop here.
+        // Temporary setting: the ESC reopens the port by itself after about 1 s should the master stop here (not on
+        // ESC10/ESC20, which lack it: sec. II 2.4.1).
         uint16_t const closed = static_cast<uint16_t>(control | (0x3 << (8 + 2 * port)) | TEMPORARY_LOOP);
-        writeRegister(*link_, slave.address, reg::ESC_DL_CONTROL, closed);
-
-        latchReceivedTimes(latch_mode);
-        fetchDL();
+        try
+        {
+            writeRegister(*link_, slave.address, reg::ESC_DL_CONTROL, closed);
+            latchReceivedTimes(latch_mode);
+            fetchDL();
+        }
+        catch (...)
+        {
+            // The close may have taken effect even though its answer was lost.
+            constexpr int REOPEN_ATTEMPTS = 3;
+            for (int attempt = 0; attempt < REOPEN_ATTEMPTS; ++attempt)
+            {
+                try
+                {
+                    writeRegister(*link_, slave.address, reg::ESC_DL_CONTROL, control);
+                    break;
+                }
+                catch (...)
+                {
+                    dc_error("Slave %d: port %d still closed after a failed DC measurement\n", slave.address, port);
+                }
+            }
+            throw;
+        }
 
         writeRegister(*link_, slave.address, reg::ESC_DL_CONTROL, control);
     }

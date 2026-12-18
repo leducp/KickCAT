@@ -109,6 +109,65 @@ namespace
     };
 
 
+    // Decorator over a socket: swallows received frames carrying a datagram matching (command, register offset),
+    // to lose the answer of a datagram that reached the slaves.
+    class ReplyDropSocket final : public AbstractSocket
+    {
+    public:
+        ReplyDropSocket(std::shared_ptr<AbstractSocket> inner)
+            : inner_(std::move(inner))
+        {
+        }
+
+        void open(std::string const& iface) override { inner_->open(iface); }
+        void setTimeout(nanoseconds timeout) override { inner_->setTimeout(timeout); }
+        void close() noexcept override { inner_->close(); }
+        int32_t write(void const* data, int32_t size) override { return inner_->write(data, size); }
+
+        int32_t read(void* data, int32_t size) override
+        {
+            while (true)
+            {
+                int32_t const received = inner_->read(data, size);
+                if ((received <= 0) or (drop_remaining == 0) or (not matches(data, received)))
+                {
+                    return received;
+                }
+                if (drop_remaining > 0)
+                {
+                    --drop_remaining;
+                }
+            }
+        }
+
+        Command  target_command{Command::NOP};
+        uint16_t target_offset{0};
+        int      drop_remaining{0};     // -1: drop forever
+
+    private:
+        bool matches(void const* data, int32_t size)
+        {
+            Frame frame(data, size);
+            frame.resetContext();
+            while (true)
+            {
+                auto [header, payload, wkc] = frame.peekDatagram();
+                if (header == nullptr)
+                {
+                    return false;
+                }
+                if ((header->command == target_command) and
+                    (static_cast<uint16_t>(header->address >> 16) == target_offset))
+                {
+                    return true;
+                }
+            }
+        }
+
+        std::shared_ptr<AbstractSocket> inner_;
+    };
+
+
     // Bus over a single in-process segment (LoopbackSocket).
     class DcBusTest : public testing::Test
     {
@@ -277,9 +336,26 @@ namespace
             socket_redundancy_ = std::make_shared<PhysicalSocket>(*net_, NIC::REDUNDANCY);
             socket_nominal_->setPeer(socket_redundancy_.get());
             socket_redundancy_->setPeer(socket_nominal_.get());
-            link_ = std::make_shared<Link>(socket_nominal_, socket_redundancy_, [](){});
+            relink(socket_nominal_, socket_redundancy_);
+        }
+
+        void relink(std::shared_ptr<AbstractSocket> nominal, std::shared_ptr<AbstractSocket> redundancy)
+        {
+            link_ = std::make_shared<Link>(nominal, redundancy, [](){});
             bus_ = std::make_unique<Bus>(link_);
             bus_->configureWaitLatency(0ns, 0ns);
+        }
+
+        bool loopsOpen()
+        {
+            for (size_t node = 0; node < slaves_.size(); ++node)
+            {
+                if ((readEsc<uint16_t>(node, reg::ESC_DL_CONTROL) & 0xFF00) != 0)
+                {
+                    return false;
+                }
+            }
+            return true;
         }
 
         Slave& busSlaveOf(size_t node)
@@ -1640,4 +1716,72 @@ TEST_F(DcRingTest, split_ring_tail_follows_the_reference_clock_not_the_master_cl
     // Seconds of mocked clock: a tail on the master clock would have drifted tens of us from the reference.
     ASSERT_GT(end - start, 1s);
     EXPECT_LT(abs(tailToReference(end) - before), 1000);
+}
+
+
+TEST_F(DcRingTest, failed_measurement_reopens_the_ring)
+{
+    createRing(5);
+    auto nominal = std::make_shared<DropFilterSocket>(socket_nominal_);
+    auto redundancy = std::make_shared<DropFilterSocket>(socket_redundancy_);
+    relink(nominal, redundancy);
+    bus_->init();
+
+    // Every receive time read lost: the measurement fails with a port closed.
+    for (auto filter : {nominal, redundancy})
+    {
+        filter->target_command = Command::FPRD;
+        filter->target_offset = reg::DC_RECEIVED_TIME;
+        filter->drop_remaining = -1;
+    }
+    EXPECT_THROW(bus_->enableDC(1ms, 0ns, 0ns), ErrorDatagram);
+    EXPECT_TRUE(loopsOpen());
+
+    for (auto filter : {nominal, redundancy})
+    {
+        filter->drop_remaining = 0;
+    }
+    uint16_t dl_status = 0;
+    readRegister(*link_, busSlaveOf(0).address, reg::ESC_DL_STATUS, dl_status);
+    EXPECT_TRUE(net_->ringIntact());
+}
+
+
+TEST_F(DcRingTest, lost_answer_to_the_port_close_still_reopens_it)
+{
+    createRing(5);
+    auto redundancy = std::make_shared<ReplyDropSocket>(socket_redundancy_);
+    relink(socket_nominal_, redundancy);
+    bus_->init();
+
+    // The close reaches the head through the nominal copy; the redundancy copy, behind it, already finds the head port
+    // closed and loops back. Both come back on the redundancy port: lose them there.
+    redundancy->target_command = Command::FPWR;
+    redundancy->target_offset = reg::ESC_DL_CONTROL;
+    redundancy->drop_remaining = 2;
+    EXPECT_THROW(bus_->enableDC(1ms, 0ns, 0ns), ErrorDatagram);
+    EXPECT_EQ(0, redundancy->drop_remaining);
+    EXPECT_TRUE(loopsOpen());
+}
+
+
+TEST_F(DcRingTest, enable_dc_reopens_a_port_left_closed_by_an_aborted_measurement)
+{
+    createRing(5);
+    bus_->init();
+
+    // An aborted measurement left the tail port closed, its temporary setting still running.
+    uint16_t const closed = 0x0C02;
+    writeRegister(*link_, busSlaveOf(4).address, reg::ESC_DL_CONTROL, closed);
+    uint16_t dl_status = 0;
+    readRegister(*link_, busSlaveOf(0).address, reg::ESC_DL_STATUS, dl_status);
+    ASSERT_FALSE(link_->isRingClosed());
+
+    bus_->enableDC(1ms, 0ns, 0ns);
+    EXPECT_TRUE(loopsOpen());
+
+    // Measured as the closed ring it is: a break is handled.
+    net_->setLinkState(1, 2, false);
+    runCycles(3);
+    expectDelaysMatchRing({2, 3, 4});
 }
