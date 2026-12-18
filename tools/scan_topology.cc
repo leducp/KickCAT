@@ -441,7 +441,7 @@ int main(int argc, char* argv[])
     }
     catch (std::exception const& e)
     {
-        fprintf(stderr, "Could not read the DC receive times, the topology relies on the port states only: %s\n", e.what());
+        fprintf(stderr, "Could not read every DC receive time, the topology may be less certain: %s\n", e.what());
     }
     try
     {

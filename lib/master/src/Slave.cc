@@ -137,7 +137,8 @@ namespace kickcat
 
     bool Slave::hasReceiveTimes() const
     {
-        if (not isDCSupport())
+        // ESC datasheet sec. I 9.1.2: devices with more than 2 ports support the receive times even without DC.
+        if ((not isDCSupport()) and (countOpenPorts() <= 2))
         {
             return false;
         }

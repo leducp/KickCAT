@@ -196,3 +196,32 @@ TEST(Diagnostics, get_topology_closed_ring)
     std::unordered_map<uint16_t, uint16_t> expected{{0, 0}, {1, 0}, {2, 1}};
     ASSERT_EQ(expected, parents(topology));
 }
+
+// Scan J, L, A, B, D without receive times. J.p3 -> L and J.p1 -> A -> B -> D, or J.p3 -> B (reversed) -> A
+// (reversed) -> L and J.p1 -> D: D's parent differs, so D is flagged even though the first wiring is kept.
+TEST(Diagnostics, get_topology_flags_a_leaf_with_two_possible_parents)
+{
+    std::vector<Slave> slaves(5);
+    uint16_t const J = 0;
+    uint16_t const L = 1;
+    uint16_t const A = 2;
+    uint16_t const B = 3;
+    uint16_t const D = 4;
+    for (uint16_t i = 0; i < 5; ++i)
+    {
+        slaves[i].address = i;
+    }
+
+    setOpenPorts(slaves[J], {0, 1, 3});
+    setOpenPorts(slaves[L], {0});
+    setOpenPorts(slaves[A], {0, 1});
+    setOpenPorts(slaves[B], {0, 1});
+    setOpenPorts(slaves[D], {0});
+
+    auto topology = getTopology(slaves);
+    std::unordered_map<uint16_t, uint16_t> expected{{J, J}, {L, J}, {A, J}, {B, A}, {D, B}};
+    ASSERT_EQ(expected, parents(topology));
+    EXPECT_TRUE(topology[D].ambiguous);
+    EXPECT_TRUE(topology[L].ambiguous);
+    EXPECT_FALSE(topology[J].ambiguous);
+}
