@@ -118,6 +118,7 @@ namespace kickcat
         // Per-(node, port) DC receive-time offset and per-node EPU offset, relative
         // to frame entry; combined with a per-latch time base when a frame latches.
         std::vector<std::array<nanoseconds, PORT_COUNT>> recv_offset_;
+        std::vector<std::array<bool, PORT_COUNT>> recv_reached_;
         std::vector<nanoseconds> epu_offset_;
 
         bool custom_topology_ = false;   // true once connect() drops the default line
