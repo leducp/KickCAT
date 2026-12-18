@@ -6,6 +6,7 @@
 
 #include <algorithm>
 #include <array>
+#include <cmath>
 #include <map>
 #include <memory>
 #include <vector>
@@ -1726,6 +1727,9 @@ TEST_F(DcRingTest, tail_keeps_the_reference_time_through_a_break)
     slaves_[1]->setClockDrift(60.0);
     slaves_[3]->setClockDrift(-80.0);
     slaves_[4]->setClockDrift(40.0);
+    // The redundancy copy is routed one mocked clock call (1 ms) after the nominal one: delaying the nominal copy by
+    // that much puts both on the wire together, so the tail can be compared with the head without bias.
+    net_->setSendLatency(false, 1ms);
     bus_->init();
     bus_->enableDC(1ms, 0ns, 0ns);
     runCycles(10);
@@ -1734,14 +1738,13 @@ TEST_F(DcRingTest, tail_keeps_the_reference_time_through_a_break)
     constexpr int64_t BOUND = 1000;
     EXPECT_LT(worstClockError(0ns, {}), BOUND);
 
-    // The FRMW reaches the tail through the redundancy copy only, one call of the mocked clock (1 ms) after the
-    // nominal copy: that send skew is all the tail lags by once the loop has slewed to it.
+    // The FRMW reaches the tail through the redundancy copy only, carrying the reference time the master relays.
     net_->setLinkState(1, 2, false);
     runCycles(400);
-    EXPECT_LT(worstClockError(-1ms, {2, 3, 4}), BOUND);
+    EXPECT_LT(worstClockError(0ns, {}), BOUND);
     runCycles(400);
-    EXPECT_LT(worstClockError(-1ms, {2, 3, 4}), BOUND);
-    EXPECT_TRUE(checkDCSync(*bus_, BOUND * 1ns));
+    EXPECT_LT(worstClockError(0ns, {}), BOUND);
+    EXPECT_TRUE(checkDCSync(*bus_, BOUND * 1ns));   // each slave against what it receives
 
     net_->setLinkState(1, 2, true);
     runCycles(400);
@@ -1752,6 +1755,7 @@ TEST_F(DcRingTest, tail_keeps_the_reference_time_through_a_break)
 TEST_F(DcRingTest, ring_broken_before_init_times_each_side_from_its_master_port)
 {
     createRing(5);
+    net_->setSendLatency(false, 1ms);   // both copies on the wire together (the redundancy one is routed 1 ms later)
     net_->setLinkState(2, 3, false);
     bus_->init();
     ASSERT_FALSE(link_->isRingClosed());
@@ -1761,7 +1765,7 @@ TEST_F(DcRingTest, ring_broken_before_init_times_each_side_from_its_master_port)
     slaves_[0]->setClockDrift(50.0);
     slaves_[4]->setClockDrift(-40.0);
     runCycles(800);
-    EXPECT_LT(worstClockError(-1ms, {3, 4}), 1000);
+    EXPECT_LT(worstClockError(0ns, {}), 1000);
 }
 
 
@@ -2021,6 +2025,7 @@ TEST_F(DcRingTest, negative_tail_delay)
     net_->connect(2, 1, 3, 0);
     net_->connect(3, 1, 4, 0);
     net_->setInjection(0, 0);
+    net_->setSendLatency(false, 1ms);   // both copies on the wire together (the redundancy one is routed 1 ms later)
     bus_->init();
     bus_->enableDC(1ms, 0ns, 0ns);
 
@@ -2032,7 +2037,7 @@ TEST_F(DcRingTest, negative_tail_delay)
     expectDelaysMatchRing({4}, 2, {0, 1}, 300);
     EXPECT_LT(delayRegister(4), 0);
     runCycles(400);
-    EXPECT_LT(worstClockError(-1ms, {4}, 2, {0, 1}), 1300);
+    EXPECT_LT(worstClockError(0ns, {}, 2, {0, 1}), 1300);
 }
 
 
@@ -2044,4 +2049,55 @@ TEST_F(DcRingTest, large_closed_ring_is_measured)
     bus_->enableDC(1ms, 0ns, 0ns);
     EXPECT_EQ(5900ns, busSlaveOf(59).delay);
     EXPECT_TRUE(loopsOpen());
+}
+
+
+TEST_F(DcRingTest, tail_error_follows_the_send_skew_between_the_master_ports)
+{
+    createRing(5);
+    net_->setSendLatency(false, 1ms);   // both copies on the wire together, as above
+    bus_->init();
+    bus_->enableDC(1ms, 0ns, 0ns);
+    net_->setLinkState(1, 2, false);
+    runCycles(400);
+
+    auto tailError = [this]()
+    {
+        nanoseconds const instant = since_ecat_epoch();
+        return (slaves_[3]->systemTimeAt(instant) - slaves_[0]->systemTimeAt(instant)).count();
+    };
+
+    // A constant skew between the two ports: the tail lags by exactly that much, the master cannot see it.
+    net_->setSendLatency(true, 2500ns);
+    runCycles(10);
+    EXPECT_EQ(-2500, tailError());
+
+    // Send latency jitter on both ports, uniform over [0, 2 us): the relay carries it into the tail sample by sample
+    // (the emulated time loop applies each difference up to 4 us at once, a real ESC filters it).
+    constexpr int64_t JITTER = 2000;
+    uint64_t rng = 0x9E3779B97F4A7C15ull;
+    auto draw = [&rng]()
+    {
+        rng ^= rng << 13;
+        rng ^= rng >> 7;
+        rng ^= rng << 17;
+        return nanoseconds(static_cast<int64_t>(rng % JITTER));
+    };
+    int64_t worst = 0;
+    double squares = 0;
+    constexpr int SAMPLES = 1000;
+    for (int cycle = 0; cycle < 2 * SAMPLES; ++cycle)
+    {
+        net_->setSendLatency(false, 1ms + draw());
+        net_->setSendLatency(true, draw());
+        runCycles(1);
+        if (cycle >= SAMPLES)
+        {
+            int64_t const error = tailError();
+            worst = std::max(worst, static_cast<int64_t>(abs(error)));
+            squares += static_cast<double>(error) * static_cast<double>(error);
+        }
+    }
+    EXPECT_LT(worst, JITTER);
+    EXPECT_LT(std::sqrt(squares / SAMPLES), JITTER / 2.0);  // difference of two uniform latencies: JITTER / sqrt(6)
 }
