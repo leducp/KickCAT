@@ -937,6 +937,27 @@ TEST(DcTopologyTest, many_reversed_branches_resolve_quickly)
 }
 
 
+// Master -> X.p1 (X reversed), X.p0 -> J.p0, J.p1 -> T1 -> T2, J.p2 -> D: scan J, T1, T2, D, X. X has to take the
+// whole junction, which only closes once T1 has taken T2.
+TEST_F(DcBusTest, topology_of_a_reversed_slave_in_front_of_a_junction)
+{
+    createSlaves(5, 100ns);     // nodes: 0 X, 1 J, 2 T1, 3 T2, 4 D
+    auto& net = socket_->network();
+    net.connect(0, 0, 1, 0);
+    net.connect(1, 1, 2, 0);
+    net.connect(2, 1, 3, 0);
+    net.connect(1, 2, 4, 0);
+    net.setInjection(0, 1);
+
+    initBus();
+    bus_->enableDC(1ms, 0ns, 0ns);
+
+    EXPECT_EQ((std::vector<size_t>{1, 2, 3, 4, 0}), scanOrder());
+    expectTopology({{0, 0, 1}, {0, 0, 0}, {1, 1, 0}, {2, 1, 0}, {1, 2, 0}});
+    expectDelaysMatchLatches();
+}
+
+
 // Q.p1 -> X.p1 (X reversed), X.p0 -> R.p0, R.p1 -> N.p0 (non-DC), N.p1 -> S.p0: scan Q, R, N, S, X.
 // R's branch is too short to hold X behind N, even though N has no receive times.
 TEST_F(DcBusTest, topology_bounds_a_branch_through_a_slave_without_receive_times)
