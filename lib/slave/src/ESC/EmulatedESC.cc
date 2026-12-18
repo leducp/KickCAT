@@ -109,9 +109,25 @@ namespace kickcat
 
     nanoseconds EmulatedESC::localSystemTime() const
     {
+        return systemTimeAt(since_ecat_epoch());
+    }
+
+
+    nanoseconds EmulatedESC::systemTimeAt(nanoseconds instant) const
+    {
         int64_t offset;
         std::memcpy(&offset, memory_.DC + (reg::DC_SYSTEM_TIME_OFFSET - reg::DC_RECEIVED_TIME), sizeof(offset));
-        return localClock(since_ecat_epoch()) + nanoseconds(offset) + dc_correction_;
+        return localClock(instant) + nanoseconds(offset) + dc_correction_;
+    }
+
+
+    nanoseconds EmulatedESC::processingSystemTime() const
+    {
+        if (processing_time_ == nanoseconds::max())
+        {
+            return localSystemTime();
+        }
+        return systemTimeAt(processing_time_);
     }
 
 
@@ -121,7 +137,7 @@ namespace kickcat
         {
             return;
         }
-        uint64_t t = static_cast<uint64_t>(localSystemTime().count());
+        uint64_t t = static_cast<uint64_t>(processingSystemTime().count());
 
         // Zero-mean read jitter: perturb the reported system time by a uniform offset in
         // [-amplitude, +amplitude]. Lets the host exercise the master's soft-PLL rejection.
@@ -155,12 +171,11 @@ namespace kickcat
 
             // Datasheet sec1 9.1.3.3: dt = (local time + offset - propagation delay) - received.
             // Simplifications vs a real ESC time control loop:
-            //  - local copy sampled at datagram processing time, not latched at frame SOF
             //  - trim is a bounded slew of the local copy (at most one speed-counter-start
             //    unit, taken as ns, per update) instead of an oscillator speed adjustment
             //    that also acts between updates
             //  - speed counter diff (0x932) and its filter (0x935) are not modeled
-            int64_t dt = (localSystemTime().count() - delay) - static_cast<int64_t>(received);
+            int64_t dt = (processingSystemTime().count() - delay) - static_cast<int64_t>(received);
 
             uint16_t speed_counter_start;
             std::memcpy(&speed_counter_start, memory_.DC + (reg::DC_SPEED_CNT_START - reg::DC_RECEIVED_TIME), sizeof(speed_counter_start));

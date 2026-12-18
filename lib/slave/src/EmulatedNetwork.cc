@@ -47,6 +47,25 @@ namespace kickcat
             }
         }
 
+        // Physical access reaching the system time or its control loop (0x0910:0x0935).
+        bool samplesSystemTime(DatagramHeader const* header)
+        {
+            switch (header->command)
+            {
+                case Command::LRD:
+                case Command::LWR:
+                case Command::LRW:
+                {
+                    return false;
+                }
+                default:
+                {
+                    uint16_t const offset = static_cast<uint16_t>(header->address >> 16);
+                    return (offset <= reg::DC_SPEED_CNT_FILTER_DEPTH) and ((offset + header->len) > reg::DC_SYSTEM_TIME);
+                }
+            }
+        }
+
         // ESC datasheet sec. II 2.15.1.1: other writes to 0x0900 count the WKC without latching.
         bool latchesReceiveTimes(Command command)
         {
@@ -423,6 +442,10 @@ namespace kickcat
         frame.resetContext();
         bool destroyed = false;
         bool loop_written = false;
+
+        // One injection instant per frame: every ESC sees it at its own offset along the walk.
+        nanoseconds base{0};
+        bool has_base = false;
         while (true)
         {
             auto [header, data, wkc] = frame.peekDatagram();
@@ -433,7 +456,13 @@ namespace kickcat
 
             uint16_t offset = static_cast<uint16_t>(header->address >> 16);
             bool latch = latchesReceiveTimes(header->command) and (offset == reg::DC_RECEIVED_TIME);
+            bool const timed = samplesSystemTime(header);
             loop_written = loop_written or writesLoopControl(header);
+            if ((latch or timed) and (not has_base))
+            {
+                base = since_ecat_epoch();
+                has_base = true;
+            }
 
             for (size_t i = 0; i < order->size(); ++i)
             {
@@ -450,7 +479,16 @@ namespace kickcat
                     header->circulating = 1;
                 }
                 uint16_t wkc_before = *wkc;
-                nodes_[hop.node].esc->processDatagram(header, data, wkc);
+                EmulatedESC* esc = nodes_[hop.node].esc;
+                if (timed)
+                {
+                    esc->setProcessingTime(base + epu_offset_[hop.node]);
+                }
+                esc->processDatagram(header, data, wkc);
+                if (timed)
+                {
+                    esc->setProcessingTime(nanoseconds::max());
+                }
                 // A WKC increment is the ESC's own address match: only addressed ESCs latch.
                 latching_hop_[i] = latch and (*wkc != wkc_before);
             }
@@ -462,7 +500,6 @@ namespace kickcat
 
             if (latch)
             {
-                nanoseconds base = since_ecat_epoch();
                 for (size_t i = 0; i < order->size(); ++i)
                 {
                     if (latching_hop_[i])

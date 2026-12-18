@@ -1031,6 +1031,31 @@ TEST_F(DcBusTest, drift_compensation_converges_with_injected_drift)
 }
 
 
+TEST_F(DcBusTest, slaves_follow_the_reference_clock_at_a_common_instant)
+{
+    createSlaves(4, 100ns);
+    slaves_[1]->setClockDrift(40.0);
+    slaves_[2]->setClockDrift(-60.0);
+    slaves_[3]->setClockDrift(20.0);
+
+    initBus();
+    bus_->enableDC(1ms, 0ns, 0ns);
+    for (int i = 0; i < 100; ++i)
+    {
+        bus_->processDataWrite(noop);
+    }
+
+    // The time control loop compares the local copy at the instant the FRMW passes each ESC: with the measured
+    // delays, every local copy matches the reference one up to the drift accumulated since the last FRMW.
+    nanoseconds const instant = since_ecat_epoch();
+    nanoseconds const reference = slaves_[0]->systemTimeAt(instant);
+    for (size_t i = 1; i < slaves_.size(); ++i)
+    {
+        EXPECT_LT(abs((slaves_[i]->systemTimeAt(instant) - reference).count()), 1000) << "slave " << i;
+    }
+}
+
+
 TEST_F(DcBusTest, enable_dc_retries_lost_start_time_read)
 {
     createSlaves(3, 100ns);

@@ -58,6 +58,11 @@ namespace kickcat
         // Local copy of the system time: local clock + system time offset (0x920)
         // + time-control-loop trim. This is the 0x910 view.
         nanoseconds localSystemTime() const;
+        nanoseconds systemTimeAt(nanoseconds instant) const;
+
+        // Instant the frame being processed passes the EPU: system time reads and the time control loop sample the
+        // local copy at it. nanoseconds::max() samples it at the current time instead.
+        void setProcessingTime(nanoseconds instant) { processing_time_ = instant; }
 
         // Loop settings in force (0x0101): a temporary setting (0x0100[1]) reverts to the previous one after
         // about 1 s (datasheet sec2 2.4.1).
@@ -252,6 +257,7 @@ namespace kickcat
         // (cyclic process data) path pays nothing.
         void dcSystemTimeRead(uint16_t offset, uint16_t size);  // refresh 0x910 before an ECAT read
         void dcTimeLoopWrite(uint16_t offset, uint16_t size);   // time control loop on ECAT writes
+        nanoseconds processingSystemTime() const;
 
         int32_t computeInternalMemoryAccess(uint16_t address, void* buffer, uint16_t size, Access access);
 
@@ -278,6 +284,7 @@ namespace kickcat
         nanoseconds drift_origin_{since_ecat_epoch()};
         nanoseconds drift_accumulated_{0ns};
         nanoseconds dc_correction_{0ns};
+        nanoseconds processing_time_{nanoseconds::max()};
         int64_t     dc_diff_filtered_{0};   // 0x92C mean-value filter state
 
         // Injected read-time jitter (setClockJitter) and its xorshift64 state. Mutable:
