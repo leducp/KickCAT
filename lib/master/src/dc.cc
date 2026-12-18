@@ -147,6 +147,11 @@ namespace kickcat
 
     void Bus::fetchReceivedTimes()
     {
+        // ET1200 latches correctly only in the mode matching the measurement direction (processing here): ESC
+        // datasheet sec. I 9.1.2.1 prescribes this write to all slaves; others ignore it (0 is the safe value).
+        uint8_t processing_direction = 0;
+        broadcastWrite(reg::DC_RECEIVE_TIME_LATCH_MODE, &processing_direction, sizeof(processing_direction));
+
         uint8_t dummy = 0;
         broadcastWrite(reg::DC_RECEIVED_TIME, &dummy, 1);
 
