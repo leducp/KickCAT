@@ -289,6 +289,30 @@ TEST_F(RedundancyIntegration, heal_after_split_recovers_intact_behavior)
     checkOutputsApplied(0x40);
 }
 
+TEST_F(RedundancyIntegration, link_tells_whether_the_ring_is_closed)
+{
+    EXPECT_FALSE(link_->isRingClosed());   // nothing seen yet
+    runLRWCycle(0x10);
+    EXPECT_TRUE(link_->isRingClosed());
+
+    for (size_t cut : {0, 1})
+    {
+        net_->setLinkState(cut, cut + 1, false);
+        runLRWCycle(0x20);
+        EXPECT_FALSE(link_->isRingClosed()) << "cut " << cut;
+
+        net_->setLinkState(cut, cut + 1, true);
+        runLRWCycle(0x30);
+        EXPECT_TRUE(link_->isRingClosed()) << "cut " << cut;
+    }
+
+    // Both copies lost: no evidence either way, the last state stays.
+    socket_nominal_->cut_to_master = true;
+    socket_redundancy_->cut_to_master = true;
+    runLRWCycle(0x40);
+    EXPECT_TRUE(link_->isRingClosed());
+}
+
 TEST_F(RedundancyIntegration, brd_split_or_merge_through_link)
 {
     net_->setLinkState(0, 1, false);

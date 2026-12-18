@@ -50,6 +50,8 @@ namespace kickcat
 
         void checkRedundancyNeeded() override;
 
+        bool isRingClosed() const override { return ring_closed_; }
+
         void attachEcatEventCallback(enum EcatEvent event, std::function<void()> callback) override;
 
     private:
@@ -92,6 +94,7 @@ namespace kickcat
 
         std::function<void(void)> redundancyActivatedCallback_;
         bool is_redundancy_activated_{false};
+        bool ring_closed_{false};
 
         std::shared_ptr<AbstractSocket> socket_nominal_;
         std::shared_ptr<AbstractSocket> socket_redundancy_;
