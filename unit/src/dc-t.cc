@@ -1090,11 +1090,11 @@ TEST_F(DcBusTest, enable_dc_throws_when_start_time_read_keeps_failing)
 }
 
 
-TEST_F(DcRingTest, split_ring_tail_segment_keeps_tracking_master_time)
+TEST_F(DcRingTest, split_ring_tail_segment_keeps_tracking_the_reference_time)
 {
     // Drifting tail slaves: after the split they are cut from the reference clock
     // (slave 0) and only see the FRMW copy injected on the redundancy NIC. The
-    // FRMW prefill (master time) must keep them disciplined to the master clock
+    // FRMW prefill (reference time relayed by the master) must keep them disciplined
     // instead of slamming their system time toward zero.
     slaves_[1]->setClockDrift(80.0);
     slaves_[2]->setClockDrift(-120.0);
@@ -1106,9 +1106,9 @@ TEST_F(DcRingTest, split_ring_tail_segment_keeps_tracking_master_time)
     net_->setLinkState(0, 1, false);
     ASSERT_FALSE(net_->ringIntact());
 
-    // The switch from reference-slave time to master prefill time is a millisecond
-    // scale step under the mocked clock (1ms per now() call); the loop
-    // slews it away at the speed-counter-start bound (~4us per cycle).
+    // The switch to the redundancy copy is a millisecond scale step under the mocked
+    // clock (1ms per call); the loop slews it away at the speed-counter-start bound
+    // (~4us per cycle).
     for (int i = 0; i < 400; ++i)
     {
         bus_->processDataWrite(noop);
@@ -1117,8 +1117,8 @@ TEST_F(DcRingTest, split_ring_tail_segment_keeps_tracking_master_time)
     nanoseconds const master_now = since_ecat_epoch();
     for (size_t i = 1; i < slaves_.size(); ++i)
     {
-        // Still on master time (a zero payload would leave an offset of ~26 years
-        // of ecat epoch, and a saturated 0x92C of ~2.1s).
+        // Still near the reference time, bound to master time at init (a zero payload
+        // would leave an offset of ~26 years of ecat epoch, and a saturated 0x92C of ~2.1s).
         EXPECT_LT(abs((slaves_[i]->localSystemTime() - master_now).count()),
                   duration_cast<nanoseconds>(20ms).count()) << "slave " << i;
         EXPECT_LT(diffMagnitude(timeDiffRaw(*slaves_[i])), 10000u) << "slave " << i;
@@ -1425,4 +1425,34 @@ TEST(DcTopologyTest, closed_ring_never_hides_a_reversed_slave)
     TopologyLink const& x = topology.at(address[1]);
     bool const placed_right = (x.parent == address[0]) and (x.parent_port == 3) and (x.entry_port == 1);
     EXPECT_TRUE(placed_right or x.ambiguous);
+}
+
+
+TEST_F(DcRingTest, split_ring_tail_follows_the_reference_clock_not_the_master_clock)
+{
+    slaves_[0]->setClockDrift(50.0);    // the reference runs away from the master clock
+    bus_->init();
+    bus_->enableDC(1ms, 0ns, 0ns);
+
+    net_->setLinkState(0, 1, false);
+    for (int i = 0; i < 400; ++i)
+    {
+        bus_->processDataWrite(noop);
+    }
+
+    auto tailToReference = [this](nanoseconds instant)
+    {
+        return (slaves_[2]->systemTimeAt(instant) - slaves_[0]->systemTimeAt(instant)).count();
+    };
+    nanoseconds const start = since_ecat_epoch();
+    int64_t const before = tailToReference(start);
+    for (int i = 0; i < 400; ++i)
+    {
+        bus_->processDataWrite(noop);
+    }
+    nanoseconds const end = since_ecat_epoch();
+
+    // Seconds of mocked clock: a tail on the master clock would have drifted tens of us from the reference.
+    ASSERT_GT(end - start, 1s);
+    EXPECT_LT(abs(tailToReference(end) - before), 1000);
 }

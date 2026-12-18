@@ -41,6 +41,7 @@ namespace kickcat
             THROW_ERROR("No dc slave found");
         }
         dc_info("DC reference slave is %d\n", dc_slave_->address);
+        relay_valid_ = false;
 
         //-------- Apply propagation delay and system time offset -------//
         // Trigger latch time on received registers whenever the frame pass by the port 0-3.
@@ -455,13 +456,18 @@ namespace kickcat
     void Bus::sendDriftCompensation(std::function<void(DatagramState const&)> const& error)
     {
         nanoseconds now = since_ecat_epoch();
-        uint64_t raw_now = now.count();
+        uint64_t raw_now = static_cast<uint64_t>(now.count());
 
-        // Slaves not matching the FRMW address write the payload to their own clock. Pre-fill it
-        // with master time: slaves cut from the reference by a ring split track master time instead
-        // of being slammed to zero by the redundancy frame copy. The FRMW return payload is the
-        // reference slave's live 0x0910 that the master can use to phase-lock its cycle loop.
-        auto capture_ref = [this](DatagramHeader const*, uint8_t const* data, uint16_t wkc)
+        // Slaves not matching the FRMW address write the payload to their own clock. Pre-fill it with the reference
+        // time carried forward from the previous FRMW: slaves cut from the reference by a ring break only get the
+        // redundancy copy, and keep tracking the reference clock rather than drift along with the master clock.
+        // The FRMW return payload is the reference slave's live 0x0910 that the master can use to phase-lock its
+        // cycle loop.
+        if (relay_valid_)
+        {
+            raw_now = relay_ref_time_ + static_cast<uint64_t>((now - relay_stamp_).count());
+        }
+        auto capture_ref = [this, now](DatagramHeader const*, uint8_t const* data, uint16_t wkc)
         {
             if (wkc == 0)
             {
@@ -471,6 +477,9 @@ namespace kickcat
             }
             std::memcpy(&last_ref_system_time_, data, sizeof(uint64_t));
             last_ref_time_valid_ = true;
+            relay_ref_time_ = last_ref_system_time_;
+            relay_stamp_ = now;
+            relay_valid_ = true;
             return DatagramState::OK;
         };
         link_->addDatagram(Command::FRMW, createAddress(dc_slave_->address, reg::DC_SYSTEM_TIME), &raw_now, sizeof(uint64_t), capture_ref, error);

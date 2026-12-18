@@ -141,7 +141,9 @@ namespace kickcat
         /// \brief  Send drift compensation datagrams to maintain DC synchronization
         /// \details Sends one FRMW on the DC reference clock slave's system time register (0x0910): the reference
         ///          clock time it reads is written to every other DC slave, which corrects its drift against it.
-        ///          The payload is pre-filled with the master time.
+        ///          The payload is pre-filled with the reference time of the previous FRMW, carried forward by the
+        ///          master clock: slaves cut from the reference clock by a ring break receive the redundancy copy
+        ///          without the reference read and keep tracking the reference time from it.
         ///          Called cyclically during process data exchange, and repeatedly (15 000 times) during
         ///          static drift compensation at DC initialization.
         /// \param  error  Callback invoked when a datagram error occurs
@@ -337,6 +339,10 @@ namespace kickcat
         Slave* dc_slave_{nullptr};
         uint64_t last_ref_system_time_{0};     // reference 0x0910 from the last cyclic FRMW
         mutable bool last_ref_time_valid_{false};  // mutable: sync() consumes it (one sample, one use)
+
+        uint64_t relay_ref_time_{0};           // reference 0x0910 read by the last answered FRMW...
+        nanoseconds relay_stamp_{0};           // ...and the master time its payload was stamped with
+        bool relay_valid_{false};
 
         MailboxStatusFMMU mailbox_status_fmmu_{MailboxStatusFMMU::NONE};
 
