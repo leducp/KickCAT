@@ -11,7 +11,7 @@ namespace kickcat
     namespace
     {
         constexpr uint8_t PORT_ORDER[4] = {0, 3, 1, 2};
-        constexpr std::size_t SEARCH_BUDGET = 200000;
+        constexpr std::size_t SEARCH_BUDGET = 50000;
         constexpr nanoseconds MAX_DELTA = nanoseconds(uint64_t(1) << 31);
         constexpr std::size_t NO_CHILD = static_cast<std::size_t>(-1);
 
@@ -126,7 +126,7 @@ namespace kickcat
                 state.links.resize(slaves_.size(), Attachment{0, 0, 0});
                 state.first_child.resize(slaves_.size(), NO_CHILD);
                 ambiguous.assign(slaves_.size(), false);
-                solution = explore(std::move(state), 0, true);
+                explore(std::move(state), 0);
             }
 
             std::optional<std::vector<Attachment>> solution;
@@ -395,22 +395,44 @@ namespace kickcat
                 return std::move(state.links);
             }
 
-            // First wiring found from this state. With `record`, every other choice along its path that also
-            // completes into a wiring flags the slaves whose link differs.
-            std::optional<std::vector<Attachment>> explore(State state, std::size_t next, bool record)
+            // The first wiring found is kept; every other one flags the slaves it places differently.
+            void record(std::vector<Attachment> links)
+            {
+                if (not solution)
+                {
+                    solution = std::move(links);
+                    return;
+                }
+                for (std::size_t i = 0; i < slaves_.size(); ++i)
+                {
+                    Attachment const& a = (*solution)[i];
+                    Attachment const& b = links[i];
+                    if ((a.parent != b.parent) or (a.parent_port != b.parent_port) or (a.entry != b.entry))
+                    {
+                        ambiguous[i] = true;
+                    }
+                }
+            }
+
+            void explore(State state, std::size_t next)
             {
                 while (true)
                 {
                     if (budget_ == 0)
                     {
                         truncated = true;
-                        return std::nullopt;
+                        return;
                     }
                     --budget_;
 
                     if (next == slaves_.size())
                     {
-                        return finish(std::move(state));
+                        std::optional<std::vector<Attachment>> links = finish(std::move(state));
+                        if (links)
+                        {
+                            record(std::move(*links));
+                        }
+                        return;
                     }
 
                     std::vector<State> options = shift(state, next);
@@ -420,34 +442,11 @@ namespace kickcat
                         state = std::move(options[0]);
                         continue;
                     }
-
-                    std::optional<std::vector<Attachment>> chosen;
                     for (auto& option : options)
                     {
-                        if (not chosen)
-                        {
-                            chosen = explore(std::move(option), next, record);
-                            continue;
-                        }
-                        if (not record)
-                        {
-                            break;
-                        }
-                        std::optional<std::vector<Attachment>> const other = explore(std::move(option), next, false);
-                        if (other)
-                        {
-                            for (std::size_t i = 0; i < slaves_.size(); ++i)
-                            {
-                                Attachment const& a = (*chosen)[i];
-                                Attachment const& b = (*other)[i];
-                                if ((a.parent != b.parent) or (a.parent_port != b.parent_port) or (a.entry != b.entry))
-                                {
-                                    ambiguous[i] = true;
-                                }
-                            }
-                        }
+                        explore(std::move(option), next);
                     }
-                    return chosen;
+                    return;
                 }
             }
 
@@ -494,7 +493,7 @@ namespace kickcat
             link.parent = slaves[chosen[i].parent].address;
             link.parent_port = chosen[i].parent_port;
             link.entry_port = chosen[i].entry;
-            link.ambiguous = search.ambiguous[i];
+            link.ambiguous = search.ambiguous[i] or search.truncated;
             topology[slaves[i].address] = link;
         }
         return topology;

@@ -1077,9 +1077,9 @@ TEST_F(DcBusTest, topology_bounds_a_branch_through_a_slave_without_receive_times
 }
 
 
-// Root junction without receive times: J.p3 -> A -> B, J.p1 -> C. A is the reference, B is timed from it;
-// C sits behind the untimed junction on another branch, so it cannot be timed from A.
-TEST_F(DcBusTest, propagation_delay_behind_a_root_junction_without_receive_times)
+// Root junction without DC: J.p3 -> A -> B, J.p1 -> C. A junction still latches its receive times (ESC datasheet
+// sec. I 9.1.2), so every DC slave is timed from the reference A, C included.
+TEST_F(DcBusTest, propagation_delay_behind_a_root_junction_without_dc)
 {
     createSlaves(4, 100ns);     // nodes: 0 J, 1 A, 2 B, 3 C
     disableDC(0);
@@ -1093,11 +1093,7 @@ TEST_F(DcBusTest, propagation_delay_behind_a_root_junction_without_receive_times
     bus_->enableDC(1ms, 0ns, 0ns);
 
     EXPECT_EQ((std::vector<size_t>{0, 1, 2, 3}), scanOrder());
-    auto& slaves = bus_->slaves();
-    nanoseconds const ref = ecatReceivedTime(slaves[1]);
-    EXPECT_EQ(0ns, slaves[1].delay);
-    EXPECT_EQ(ecatReceivedTime(slaves[2]) - ref, slaves[2].delay);
-    EXPECT_GT(ecatReceivedTime(slaves[2]) - ref, 0ns);
-    EXPECT_EQ(0ns, slaves[3].delay);
+    expectTopology({{0, 0, 0}, {0, 3, 0}, {1, 1, 0}, {0, 1, 0}});
+    expectDelaysMatchLatches();
 }
 
