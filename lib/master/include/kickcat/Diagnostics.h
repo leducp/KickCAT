@@ -13,7 +13,8 @@ namespace kickcat
         uint16_t parent;        // own address when the slave is linked to the master
         uint8_t  parent_port;   // port of the parent the slave is wired to (0 when linked to the master)
         uint8_t  entry_port;    // port the frame enters the slave through
-        bool     ambiguous;     // another wiring matching the scan places this link differently, or the search gave up
+        bool     ambiguous;     // another wiring matching the scan places this link differently, or the search gave up.
+                                // A slave without DC receive times is taken as entered through port 0 when that fits.
     };
 
     /// \brief Rebuild the bus tree from the scan order, the DL status and, for DC slaves, the DC receive times
