@@ -752,3 +752,37 @@ TEST(EmulatedNetwork, temporary_loop_setting_reverts_after_about_one_second)
     EXPECT_TRUE(net.ringIntact());
     EXPECT_FALSE(loop(dlStatus(*slaves[2]), 1));
 }
+
+TEST(EmulatedNetwork, master_cable_cut_loops_the_ring_back_at_the_slave)
+{
+    auto slaves = makeSlaves(3);
+    EmulatedNetwork net(pointers(slaves));
+    net.setRedundancyInjection(2, 1);
+
+    // Head cable cut: the nominal copy never enters, the redundancy copy loops back at the head and processes all.
+    net.setMasterLinkState(false, false);
+    Frame frame;
+    uint16_t value = 0;
+    frame.addDatagram(0, Command::BRD, createAddress(0, reg::ESC_DL_STATUS), &value, sizeof(value));
+    frame.finalize();
+    EXPECT_FALSE(net.route(frame, false));
+    EXPECT_FALSE(net.ringIntact());
+    EXPECT_EQ((std::vector<size_t>{0, 1, 2}), discoverOrder(net, slaves, true, 3));
+    uint16_t const dl = dlStatus(*slaves[0]);
+    EXPECT_FALSE(pl(dl, 0));
+    EXPECT_FALSE(com(dl, 0));
+    EXPECT_TRUE(loop(dl, 0));
+
+    net.setMasterLinkState(false, true);
+    discoverOrder(net, slaves, false, 3);
+    EXPECT_TRUE(net.ringIntact());
+
+    // Tail cable cut: the redundancy copy is lost, the nominal one loops back at the tail.
+    net.setMasterLinkState(true, false);
+    Frame tail;
+    tail.addDatagram(0, Command::BRD, createAddress(0, reg::ESC_DL_STATUS), &value, sizeof(value));
+    tail.finalize();
+    EXPECT_FALSE(net.route(tail, true));
+    EXPECT_FALSE(net.ringIntact());
+    EXPECT_EQ((std::vector<size_t>{0, 1, 2}), discoverOrder(net, slaves, false, 3));
+}

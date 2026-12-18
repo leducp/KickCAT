@@ -46,6 +46,9 @@ namespace kickcat
         // both endpoints to loopback and triggers a one-time order/DL_STATUS rebuild.
         void setLinkState(size_t node_a, size_t node_b, bool up);
 
+        // Break or heal the cable between a master port and the slave it is plugged in.
+        void setMasterLinkState(bool redundancy, bool up);
+
         // Route a received frame through the slaves in physical order. `redundancy`
         // selects the tail injection path (meaningful only when redundancy is set).
         // Returns false when the frame is lost at a closed port or an ESC destroyed it (circulating flag already set
@@ -70,7 +73,7 @@ namespace kickcat
             size_t  peer_node = NO_NODE;   // connected slave, NO_NODE if open or to the master
             uint8_t peer_port = 0;
             bool    to_master = false;     // master injection point on this port
-            bool    up        = true;      // physical link present (false == broken wire)
+            bool    up        = true;      // physical link present (false == broken wire or master cable)
         };
         struct Node
         {

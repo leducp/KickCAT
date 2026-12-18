@@ -155,6 +155,23 @@ namespace kickcat
         rebuild();
     }
 
+    void EmulatedNetwork::setMasterLinkState(bool redundancy, bool up)
+    {
+        size_t node = injection_node_;
+        uint8_t port = injection_port_;
+        if (redundancy)
+        {
+            node = redundancy_node_;
+            port = redundancy_port_;
+        }
+        if (not isValidInjection(node, port))
+        {
+            return;
+        }
+        nodes_[node].ports[port].up = up;
+        rebuild();
+    }
+
     bool EmulatedNetwork::portOpen(size_t node, uint8_t p) const
     {
         // Auto close and open are taken as auto: neither the closed-wait state nor frames lost on an open port
@@ -164,7 +181,7 @@ namespace kickcat
             return false;
         }
         Port const& port = nodes_[node].ports[p];
-        return port.to_master or ((port.peer_node != NO_NODE) and port.up);
+        return (port.to_master or (port.peer_node != NO_NODE)) and port.up;
     }
 
     bool EmulatedNetwork::walkFrame(size_t node, uint8_t entry_port, std::vector<Hop>& order,
@@ -279,7 +296,7 @@ namespace kickcat
             for (uint8_t p = 0; p < PORT_COUNT; ++p)
             {
                 Port const& port = nodes_[i].ports[p];
-                bool linked = port.to_master or ((port.peer_node != NO_NODE) and port.up);
+                bool linked = (port.to_master or (port.peer_node != NO_NODE)) and port.up;
                 if (linked)
                 {
                     dl |= static_cast<uint16_t>(1u << (4 + p));        // PL_portX
