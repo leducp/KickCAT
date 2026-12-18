@@ -191,7 +191,12 @@ namespace kickcat
                     continuation = "    ";
                 }
 
-                printf("%s%s %s\n", prefix.c_str(), branch, label(node).c_str());
+                char const* uncertain = "";
+                if (topology_mapping.at(node).ambiguous)
+                {
+                    uncertain = "  (wiring ambiguous)";
+                }
+                printf("%s%s %s%s\n", prefix.c_str(), branch, label(node).c_str(), uncertain);
 
                 auto it = children.find(node);
                 if (it == children.end())

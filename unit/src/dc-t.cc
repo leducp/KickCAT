@@ -945,3 +945,138 @@ TEST_F(DcRingTest, topology_of_a_closed_ring)
         EXPECT_FALSE(link.ambiguous) << "slave " << address;
     }
 }
+
+
+// Five junctions in a row, each with a side branch whose first slave is reversed and followed by a long line:
+// every reversed slave could take any suffix of its line, only the receive times tell which. Must resolve without
+// exhausting the search. Over a queued socket: the bus needs several frames in flight.
+TEST(DcTopologyTest, many_reversed_branches_resolve_quickly)
+{
+    constexpr size_t JUNCTIONS = 5;
+    constexpr size_t LINE = 20;
+    constexpr size_t BRANCH = LINE + 2;                  // reversed slave, line, leaf
+    constexpr size_t NODES = JUNCTIONS * (BRANCH + 1) + 1;
+
+    resetMockClock();
+    auto escs = makeSlaves(NODES);
+    for (auto& esc : escs)
+    {
+        esc->loadEeprom(minimalEeprom());
+        esc->setForwardingDelay(100ns);
+    }
+    EmulatedNetwork net(pointers(escs));
+
+    // Node layout: junction i at i * (BRANCH + 1), its branch right after; the backbone ends on a leaf.
+    // Expected per node: {parent node, parent port, entry port}.
+    std::vector<std::array<size_t, 3>> expected(NODES);
+    expected[0] = {0, 0, 0};
+    for (size_t i = 0; i < JUNCTIONS; ++i)
+    {
+        size_t const junction = i * (BRANCH + 1);
+        size_t const reversed = junction + 1;
+        size_t const next = junction + BRANCH + 1;
+
+        net.connect(junction, 1, next, 0);
+        expected[next] = {junction, 1, 0};
+
+        net.connect(junction, 3, reversed, 1);
+        expected[reversed] = {junction, 3, 1};
+        net.connect(reversed, 0, reversed + 1, 0);
+        expected[reversed + 1] = {reversed, 0, 0};
+        for (size_t k = reversed + 1; k < reversed + LINE + 1; ++k)
+        {
+            net.connect(k, 1, k + 1, 0);
+            expected[k + 1] = {k, 1, 0};
+        }
+    }
+    net.setInjection(0, 0);
+
+    auto socket = std::make_shared<PhysicalSocket>(net, NIC::NOMINAL);
+    auto link = std::make_shared<Link>(socket, std::make_shared<SocketNull>(), [](){});
+    Bus bus(link);
+    bus.configureWaitLatency(0ns, 0ns);
+    bus.init();
+    bus.enableDC(1ms, 0ns, 0ns);
+
+    std::vector<uint16_t> address(NODES);
+    for (size_t node = 0; node < NODES; ++node)
+    {
+        escs[node]->read(reg::STATION_ADDR, &address[node], sizeof(uint16_t));
+    }
+
+    auto topology = getTopology(bus.slaves());
+    ASSERT_EQ(NODES, topology.size());
+    for (size_t node = 0; node < NODES; ++node)
+    {
+        TopologyLink const& found = topology.at(address[node]);
+        EXPECT_EQ(address[expected[node][0]], found.parent) << "node " << node;
+        if (expected[node][0] != node)
+        {
+            EXPECT_EQ(expected[node][1], found.parent_port) << "node " << node;
+        }
+        EXPECT_EQ(expected[node][2], found.entry_port) << "node " << node;
+        EXPECT_FALSE(found.ambiguous) << "node " << node;
+    }
+
+    uint64_t ref = 0;
+    escs[0]->read(reg::DC_ECAT_RECEIVED_TIME, &ref, sizeof(ref));
+    for (auto const& slave : bus.slaves())
+    {
+        size_t node = 0;
+        while (address[node] != slave.address)
+        {
+            ++node;
+        }
+        uint64_t epu = 0;
+        escs[node]->read(reg::DC_ECAT_RECEIVED_TIME, &epu, sizeof(epu));
+        EXPECT_EQ(static_cast<int64_t>(epu - ref), slave.delay.count()) << "node " << node;
+    }
+}
+
+
+// Q.p1 -> X.p1 (X reversed), X.p0 -> R.p0, R.p1 -> N.p0 (non-DC), N.p1 -> S.p0: scan Q, R, N, S, X.
+// R's branch is too short to hold X behind N, even though N has no receive times.
+TEST_F(DcBusTest, topology_bounds_a_branch_through_a_slave_without_receive_times)
+{
+    createSlaves(5, 100ns);     // nodes: 0 Q, 1 X, 2 R, 3 N, 4 S
+    disableDC(3);
+    auto& net = socket_->network();
+    net.connect(0, 1, 1, 1);
+    net.connect(1, 0, 2, 0);
+    net.connect(2, 1, 3, 0);
+    net.connect(3, 1, 4, 0);
+    net.setInjection(0, 0);
+
+    initBus();
+    bus_->enableDC(1ms, 0ns, 0ns);
+
+    EXPECT_EQ((std::vector<size_t>{0, 2, 3, 4, 1}), scanOrder());
+    expectTopology({{0, 0, 0}, {0, 1, 1}, {1, 0, 0}, {2, 1, 0}, {3, 1, 0}});
+    expectDelaysMatchLatches();
+}
+
+
+// Root junction without receive times: J.p3 -> A -> B, J.p1 -> C. A is the reference, B is timed from it;
+// C sits behind the untimed junction on another branch, so it cannot be timed from A.
+TEST_F(DcBusTest, propagation_delay_behind_a_root_junction_without_receive_times)
+{
+    createSlaves(4, 100ns);     // nodes: 0 J, 1 A, 2 B, 3 C
+    disableDC(0);
+    auto& net = socket_->network();
+    net.connect(0, 3, 1, 0);
+    net.connect(1, 1, 2, 0);
+    net.connect(0, 1, 3, 0);
+    net.setInjection(0, 0);
+
+    initBus();
+    bus_->enableDC(1ms, 0ns, 0ns);
+
+    EXPECT_EQ((std::vector<size_t>{0, 1, 2, 3}), scanOrder());
+    auto& slaves = bus_->slaves();
+    nanoseconds const ref = ecatReceivedTime(slaves[1]);
+    EXPECT_EQ(0ns, slaves[1].delay);
+    EXPECT_EQ(ecatReceivedTime(slaves[2]) - ref, slaves[2].delay);
+    EXPECT_GT(ecatReceivedTime(slaves[2]) - ref, 0ns);
+    EXPECT_EQ(0ns, slaves[3].delay);
+}
+
