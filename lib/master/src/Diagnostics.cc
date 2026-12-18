@@ -11,8 +11,7 @@ namespace kickcat
     namespace
     {
         constexpr uint8_t PORT_ORDER[4] = {0, 3, 1, 2};
-        constexpr std::size_t MAX_SOLUTIONS = 16;
-        constexpr std::size_t SEARCH_BUDGET = 1000000;
+        constexpr std::size_t SEARCH_BUDGET = 200000;
         constexpr nanoseconds MAX_DELTA = nanoseconds(uint64_t(1) << 31);
         constexpr std::size_t NO_CHILD = static_cast<std::size_t>(-1);
 
@@ -77,7 +76,7 @@ namespace kickcat
             return shape;
         }
 
-        struct Link
+        struct Attachment
         {
             std::size_t parent;
             uint8_t parent_port;
@@ -95,7 +94,7 @@ namespace kickcat
         struct State
         {
             std::vector<Item> stack;
-            std::vector<Link> links;
+            std::vector<Attachment> links;
             std::vector<std::size_t> first_child;
         };
 
@@ -124,12 +123,14 @@ namespace kickcat
             void run()
             {
                 State state;
-                state.links.resize(slaves_.size(), Link{0, 0, 0});
+                state.links.resize(slaves_.size(), Attachment{0, 0, 0});
                 state.first_child.resize(slaves_.size(), NO_CHILD);
-                explore(std::move(state), 0);
+                ambiguous.assign(slaves_.size(), false);
+                solution = explore(std::move(state), 0, true);
             }
 
-            std::vector<std::vector<Link>> solutions;
+            std::optional<std::vector<Attachment>> solution;
+            std::vector<bool> ambiguous;
             bool truncated{false};
 
         private:
@@ -259,7 +260,7 @@ namespace kickcat
                 {
                     Item const& item = state.stack[i];
                     Item const& above = state.stack[i + 1];
-                    if ((not item.complete) and above.complete)
+                    if (not item.complete)
                     {
                         if (not linkFits(state, item.slave, item.shape.post[0], above.slave))
                         {
@@ -307,16 +308,20 @@ namespace kickcat
 
                     State work = state;
                     work.links[slave].entry = entry;
+                    bool emit = true;
                     while (true)
                     {
-                        auto popped = pop(work, slave, shape);
-                        if (popped and viable(*popped, slave + 1))
+                        if (emit)
                         {
-                            options.push_back(std::move(*popped));
+                            auto popped = pop(work, slave, shape);
+                            if (popped and viable(*popped, slave + 1))
+                            {
+                                options.push_back(std::move(*popped));
+                            }
                         }
 
-                        // Closing the topmost pending subtree only changes the wiring when this slave then
-                        // takes it as one of its own branches.
+                        // Closing the topmost pending subtree yields a new wiring only when this slave then takes it
+                        // as one of its own branches; otherwise it may still be needed to close a deeper one.
                         auto pending = topmostPending(work.stack);
                         if (not pending)
                         {
@@ -324,10 +329,11 @@ namespace kickcat
                         }
                         std::size_t const above = work.stack.size() - 1 - *pending;
                         std::size_t const needed = work.stack[*pending].shape.post_count;
-                        if ((above < needed) or ((above - needed) >= k))
+                        if (above < needed)
                         {
                             break;
                         }
+                        emit = (above - needed) < k;
                         if (not reduce(work, *pending, needed))
                         {
                             break;
@@ -337,7 +343,7 @@ namespace kickcat
                 return options;
             }
 
-            void finish(State state)
+            std::optional<std::vector<Attachment>> finish(State state) const
             {
                 bool ring_closed = false;
                 while (true)
@@ -353,7 +359,7 @@ namespace kickcat
                     {
                         if (not reduce(state, *pending, needed))
                         {
-                            return;
+                            return std::nullopt;
                         }
                     }
                     else if ((above + 1 == needed) and (not ring_closed))
@@ -361,13 +367,13 @@ namespace kickcat
                         // Last branch wired back to the redundancy port of the master: closed ring.
                         if (not reduce(state, *pending, above))
                         {
-                            return;
+                            return std::nullopt;
                         }
                         ring_closed = true;
                     }
                     else
                     {
-                        return;
+                        return std::nullopt;
                     }
                 }
 
@@ -378,7 +384,7 @@ namespace kickcat
                 }
                 if (master_links > 2)
                 {
-                    return;
+                    return std::nullopt;
                 }
 
                 for (auto const& root : state.stack)
@@ -386,24 +392,25 @@ namespace kickcat
                     state.links[root.slave].parent = root.slave;
                     state.links[root.slave].parent_port = 0;
                 }
-                solutions.push_back(std::move(state.links));
+                return std::move(state.links);
             }
 
-            void explore(State state, std::size_t next)
+            // First wiring found from this state. With `record`, every other choice along its path that also
+            // completes into a wiring flags the slaves whose link differs.
+            std::optional<std::vector<Attachment>> explore(State state, std::size_t next, bool record)
             {
                 while (true)
                 {
-                    if ((budget_ == 0) or (solutions.size() >= MAX_SOLUTIONS))
+                    if (budget_ == 0)
                     {
                         truncated = true;
-                        return;
+                        return std::nullopt;
                     }
                     --budget_;
 
                     if (next == slaves_.size())
                     {
-                        finish(std::move(state));
-                        return;
+                        return finish(std::move(state));
                     }
 
                     std::vector<State> options = shift(state, next);
@@ -413,11 +420,34 @@ namespace kickcat
                         state = std::move(options[0]);
                         continue;
                     }
+
+                    std::optional<std::vector<Attachment>> chosen;
                     for (auto& option : options)
                     {
-                        explore(std::move(option), next);
+                        if (not chosen)
+                        {
+                            chosen = explore(std::move(option), next, record);
+                            continue;
+                        }
+                        if (not record)
+                        {
+                            break;
+                        }
+                        std::optional<std::vector<Attachment>> const other = explore(std::move(option), next, false);
+                        if (other)
+                        {
+                            for (std::size_t i = 0; i < slaves_.size(); ++i)
+                            {
+                                Attachment const& a = (*chosen)[i];
+                                Attachment const& b = (*other)[i];
+                                if ((a.parent != b.parent) or (a.parent_port != b.parent_port) or (a.entry != b.entry))
+                                {
+                                    ambiguous[i] = true;
+                                }
+                            }
+                        }
                     }
-                    return;
+                    return chosen;
                 }
             }
 
@@ -440,7 +470,7 @@ namespace kickcat
         std::optional<TopologySearch> attempt;
         attempt.emplace(slaves, true);
         attempt->run();
-        if (attempt->solutions.empty() and (not attempt->truncated))
+        if (not attempt->solution)
         {
             // Receive times that fit no wiring cannot be trusted (e.g. a closed ring: the frame never returns
             // through the port wired to the master): rebuild from the scan and the port states only.
@@ -448,7 +478,7 @@ namespace kickcat
             attempt->run();
         }
         TopologySearch const& search = *attempt;
-        if (search.solutions.empty())
+        if (not search.solution)
         {
             if (search.truncated)
             {
@@ -457,25 +487,14 @@ namespace kickcat
             THROW_ERROR("No wiring matches the scan order and the port states");
         }
 
-        auto const& chosen = search.solutions.front();
+        std::vector<Attachment> const& chosen = *search.solution;
         for (std::size_t i = 0; i < slaves.size(); ++i)
         {
-            bool ambiguous = search.truncated;
-            for (auto const& other : search.solutions)
-            {
-                if ((other[i].parent != chosen[i].parent) or
-                    (other[i].parent_port != chosen[i].parent_port) or
-                    (other[i].entry != chosen[i].entry))
-                {
-                    ambiguous = true;
-                }
-            }
-
             TopologyLink link;
             link.parent = slaves[chosen[i].parent].address;
             link.parent_port = chosen[i].parent_port;
             link.entry_port = chosen[i].entry;
-            link.ambiguous = ambiguous;
+            link.ambiguous = search.ambiguous[i];
             topology[slaves[i].address] = link;
         }
         return topology;

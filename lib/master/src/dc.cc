@@ -250,8 +250,15 @@ namespace kickcat
             static constexpr nanoseconds MAX_DELTA = nanoseconds(uint64_t(1) << 31);
 
             // Segment the EPU time of a slave is relative to, NOT_TIMED if it could not be timed.
-            std::size_t segment(std::size_t i) const { return segment_[i]; }
-            nanoseconds epu(std::size_t i) const { return epu_[i]; }
+            std::size_t segment(std::size_t i) const
+            {
+                return segment_[i];
+            }
+
+            nanoseconds epu(std::size_t i) const
+            {
+                return epu_[i];
+            }
 
         private:
             // Slaves without receive times on a single path forward like a wire: skip to the first slave that is
