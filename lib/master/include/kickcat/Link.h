@@ -52,6 +52,8 @@ namespace kickcat
 
         bool isRingClosed() const override { return ring_closed_; }
 
+        int freeDatagramSlots() const override { return 255 - static_cast<uint8_t>(index_head_ - index_queue_); }
+
         void attachEcatEventCallback(enum EcatEvent event, std::function<void()> callback) override;
 
     private:

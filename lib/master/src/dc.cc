@@ -18,6 +18,7 @@ namespace kickcat
         constexpr uint16_t SPEED_COUNTER_START = 0x1000;
         constexpr int RING_DATAGRAMS_PER_CYCLE = 16;    // break handling datagrams appended to one cyclic frame
         constexpr uint8_t RING_PROBE_ATTEMPTS = 4;
+        constexpr uint8_t RING_WRITE_ATTEMPTS = 8;
     }
 
 
@@ -106,6 +107,8 @@ namespace kickcat
             dc_delay_target_.push_back(slave.delay);
         }
         dc_delay_written_ = dc_delay_target_;
+        dc_delay_attempts_.assign(slaves_.size(), 0);
+        dc_delay_cursor_ = 0;
         dc_delay_acks_.assign(slaves_.size(), 0);
         applyMasterTime();
 
@@ -767,8 +770,6 @@ namespace kickcat
 
     void Bus::sendDriftCompensation(std::function<void(DatagramState const&)> const& error)
     {
-        updateRingDelays();
-
         nanoseconds now = since_ecat_epoch();
         uint64_t raw_now = static_cast<uint64_t>(now.count());
 
@@ -808,6 +809,9 @@ namespace kickcat
         };
         link_->addDatagram(Command::FRMW, createAddress(dc_slave_->address, reg::DC_SYSTEM_TIME), &raw_now, sizeof(uint64_t), capture_ref, error);
 
+        // After the FRMW: break handling only takes the datagram slots left.
+        updateRingDelays();
+
         // Age of the drift timestamp when the caller flushes the datagrams: the payload
         // is already this stale when it leaves the master (live ripple investigation).
         // Compile-gated, argument not evaluated when DEBUG_DC_INFO is off.
@@ -822,7 +826,7 @@ namespace kickcat
             return;
         }
 
-        int budget = RING_DATAGRAMS_PER_CYCLE;
+        int budget = std::min(RING_DATAGRAMS_PER_CYCLE, link_->freeDatagramSlots());
         if (link_->isRingClosed())
         {
             dc_ring_locating_ = false;
@@ -833,6 +837,7 @@ namespace kickcat
                 {
                     dc_delay_target_[i] = slaves_[i].delay;
                 }
+                dc_delay_attempts_.assign(slaves_.size(), 0);
                 dc_delays_pending_ = true;
             }
         }
@@ -956,10 +961,15 @@ namespace kickcat
             return;
         }
 
+        // Round robin from the slave after the last one written, so that slow slaves cannot hold the budget.
+        std::size_t const n = slaves_.size();
         bool pending = false;
-        for (std::size_t i = 0; i < slaves_.size(); ++i)
+        std::size_t next = dc_delay_cursor_;
+        for (std::size_t k = 0; k < n; ++k)
         {
-            if ((not slaves_[i].isDCSupport()) or (dc_delay_target_[i] == dc_delay_written_[i]))
+            std::size_t const i = (dc_delay_cursor_ + k) % n;
+            if ((not slaves_[i].isDCSupport()) or (dc_delay_target_[i] == dc_delay_written_[i])
+                or (dc_delay_attempts_[i] >= RING_WRITE_ATTEMPTS))
             {
                 continue;
             }
@@ -969,6 +979,13 @@ namespace kickcat
                 continue;
             }
             budget -= 2;
+            next = (i + 1) % n;
+
+            ++dc_delay_attempts_[i];
+            if (dc_delay_attempts_[i] == RING_WRITE_ATTEMPTS)
+            {
+                dc_error("DC slave %d: last attempt to write its delay on the ring\n", slaves_[i].address);
+            }
 
             // Acknowledged once both the delay and the speed counter start that resets the loop filters after it
             // (ESC datasheet sec. II 2.15.2.3) are.
@@ -1003,6 +1020,7 @@ namespace kickcat
             link_->addDatagram(Command::FPWR, createAddress(slaves_[i].address, reg::DC_SPEED_CNT_START),
                                &speed_counter_start, sizeof(speed_counter_start), process_reset, retry);
         }
+        dc_delay_cursor_ = next;
         dc_delays_pending_ = pending;
     }
 
@@ -1127,6 +1145,7 @@ namespace kickcat
             }
             dc_info("DC slave %d delay is %" PRId64 " on the broken ring\n", slaves_[i].address, dc_delay_target_[i].count());
         }
+        dc_delay_attempts_.assign(n, 0);
         dc_delays_pending_ = true;
     }
 

@@ -2237,3 +2237,46 @@ TEST_F(DcRingTest, unacknowledged_break_delay_is_restored_on_heal)
     runCycles(3);
     EXPECT_EQ(nominal_delays, delayRegisters());
 }
+
+
+TEST_F(DcRingTest, delay_writes_to_a_slave_lost_after_the_locate_are_given_up)
+{
+    createRing(5);
+    auto nominal = std::make_shared<CountingSocket>(socket_nominal_);
+    relink(nominal, socket_redundancy_);
+    bus_->init();
+    bus_->enableDC(1ms, 0ns, 0ns);
+
+    // Node 2 goes away before acknowledging its new delay.
+    net_->setLinkState(1, 2, false);
+    runCycles(2);
+    net_->setLinkState(2, 3, false);
+    net_->setLinkState(3, 4, false);
+    runCycles(20);
+    nominal->sent.clear();
+    runCycles(1000);
+    EXPECT_EQ(0, nominal->count(Command::FPWR, reg::DC_SYSTEM_TIME_DELAY));
+}
+
+
+TEST_F(DcRingTest, break_handling_leaves_room_for_the_cyclic_datagrams)
+{
+    createRing(5);
+    bus_->init();
+    bus_->enableDC(1ms, 0ns, 0ns);
+    net_->setLinkState(1, 2, false);
+
+    // An application frame nearly fills the datagrams in flight: the drift FRMW still goes, break handling waits.
+    for (int cycle = 0; cycle < 5; ++cycle)
+    {
+        for (int i = 0; i < 250; ++i)
+        {
+            link_->addDatagram(Command::NOP, 0, nullptr, 1,
+                               [](DatagramHeader const*, uint8_t const*, uint16_t) { return DatagramState::OK; },
+                               [](DatagramState const&) {});
+        }
+        EXPECT_NO_THROW(bus_->processDataWrite(noop));
+    }
+    runCycles(3);
+    expectDelaysMatchRing({2, 3, 4});
+}

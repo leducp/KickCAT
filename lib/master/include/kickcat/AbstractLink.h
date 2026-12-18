@@ -82,6 +82,9 @@ namespace kickcat
         /// \brief Check if redundancy is needed to handle the current bus. If yes it means to system is already degraded.
         virtual void checkRedundancyNeeded() = 0;
 
+        /// \brief Datagrams that can still be added before the next processDatagrams().
+        virtual int freeDatagramSlots() const { return 255; }
+
         /// \brief True when the last frame back crossed over to the other port: the ring is closed. A frame back on
         ///        the port it was sent from means the ring is open. Links without redundancy support never see a ring.
         virtual bool isRingClosed() const { return false; }

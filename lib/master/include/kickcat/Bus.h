@@ -397,6 +397,8 @@ namespace kickcat
         std::vector<nanoseconds> dc_delay_target_;    // per slave system time delay the register shall hold
         std::vector<nanoseconds> dc_delay_written_;   // per slave system time delay the slave acknowledged
         std::vector<uint8_t> dc_delay_acks_;
+        std::vector<uint8_t> dc_delay_attempts_;      // writes since the target changed, given up past a bound
+        std::size_t dc_delay_cursor_{0};
         bool dc_delays_pending_{false};
 
         MailboxStatusFMMU mailbox_status_fmmu_{MailboxStatusFMMU::NONE};
