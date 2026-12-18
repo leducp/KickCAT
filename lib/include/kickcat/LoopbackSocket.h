@@ -3,6 +3,7 @@
 
 #include <cstring>
 #include <functional>
+#include <queue>
 #include <utility>
 #include <vector>
 
@@ -43,37 +44,33 @@ namespace kickcat
             tick_();
             if (not delivered)
             {
-                pending_ = false; // frame destroyed by an ESC (circulating flag)
-                return size;
+                return size; // frame destroyed by an ESC (circulating flag)
             }
-            std::memcpy(buffer_, frame.data(), static_cast<size_t>(size));
-            size_ = size;
-            pending_ = true;
+            rx_.emplace(frame.data(), frame.data() + size);
             return size;
         }
 
         int32_t read(void* data, int32_t size) override
         {
-            if (not pending_)
+            if (rx_.empty())
             {
                 return 0;
             }
-            int32_t n = size_;
+            std::vector<uint8_t> const& raw = rx_.front();
+            int32_t n = static_cast<int32_t>(raw.size());
             if (size < n)
             {
                 n = size;  // never write past the caller's buffer
             }
-            std::memcpy(data, buffer_, static_cast<size_t>(n));
-            pending_ = false;
+            std::memcpy(data, raw.data(), static_cast<size_t>(n));
+            rx_.pop();
             return n;
         }
 
     private:
         EmulatedNetwork network_;
         std::function<void()> tick_;
-        uint8_t buffer_[ETH_MAX_SIZE];
-        int32_t size_    = 0;
-        bool    pending_ = false;
+        std::queue<std::vector<uint8_t>> rx_;
     };
 }
 
