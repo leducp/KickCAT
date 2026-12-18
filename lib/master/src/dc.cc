@@ -17,6 +17,7 @@ namespace kickcat
         constexpr uint8_t PORT_ORDER[4] = {0, 3, 1, 2};
         constexpr uint16_t SPEED_COUNTER_START = 0x1000;
         constexpr int RING_DATAGRAMS_PER_CYCLE = 16;    // break handling datagrams appended to one cyclic frame
+        constexpr uint8_t RING_PROBE_ATTEMPTS = 4;
     }
 
 
@@ -840,6 +841,7 @@ namespace kickcat
             // Break: locate the cut from the ports that lost their link.
             dc_ring_locating_ = true;
             dc_ring_probe_.assign(slaves_.size(), RingProbe::PENDING);
+            dc_ring_attempts_.assign(slaves_.size(), 0);
             dc_ring_status_.assign(slaves_.size(), DLStatus{});
         }
 
@@ -853,11 +855,63 @@ namespace kickcat
 
     void Bus::locateRingBreak(int& budget)
     {
+        std::size_t const n = slaves_.size();
+
+        // A probe answered by no slave only tells that the copies back missed it, maybe because the one that passed it
+        // was lost. The slave is cut off once each of its links is reported down by the neighbour at the other end.
+        bool proven = true;
+        while (proven)
+        {
+            proven = false;
+            for (std::size_t i = 0; i < n; ++i)
+            {
+                if ((dc_ring_probe_[i] != RingProbe::PENDING) or (dc_ring_attempts_[i] == 0))
+                {
+                    continue;
+                }
+                bool const master_link = (dc_forward_[i].parent == i) or (dc_reverse_[i].parent == i);
+                bool cut_off = not master_link;
+                for (std::size_t j = 0; (j < n) and cut_off; ++j)
+                {
+                    std::size_t neighbour = n;
+                    uint8_t port = 0;
+                    if ((j == i) and (dc_forward_[i].parent != i))
+                    {
+                        neighbour = dc_forward_[i].parent;
+                        port = dc_forward_[i].parent_port;
+                    }
+                    else if ((j != i) and (dc_forward_[j].parent == i))
+                    {
+                        neighbour = j;
+                        port = dc_forward_[j].entry;
+                    }
+                    if (neighbour == n)
+                    {
+                        continue;
+                    }
+                    bool const down = (dc_ring_probe_[neighbour] == RingProbe::ANSWERED)
+                                  and (not dc_ring_status_[neighbour].communication(port));
+                    cut_off = down or (dc_ring_probe_[neighbour] == RingProbe::UNREACHABLE);
+                }
+                if (cut_off)
+                {
+                    dc_ring_probe_[i] = RingProbe::UNREACHABLE;
+                    proven = true;
+                }
+            }
+        }
+
         bool pending = false;
-        for (std::size_t i = 0; i < slaves_.size(); ++i)
+        for (std::size_t i = 0; i < n; ++i)
         {
             if (dc_ring_probe_[i] != RingProbe::PENDING)
             {
+                continue;
+            }
+            if (dc_ring_attempts_[i] >= RING_PROBE_ATTEMPTS)
+            {
+                dc_error("Slave %d did not answer the DL status probes: taken as cut off\n", slaves_[i].address);
+                dc_ring_probe_[i] = RingProbe::UNREACHABLE;
                 continue;
             }
             pending = true;
@@ -867,20 +921,23 @@ namespace kickcat
             }
             --budget;
 
-            // No answer at all leaves the probe pending, a frame back without the slave tells it is cut off.
             auto process = [this, i](DatagramHeader const*, uint8_t const* data, uint16_t wkc)
             {
                 if (wkc == 0)
                 {
-                    dc_ring_probe_[i] = RingProbe::UNREACHABLE;
+                    ++dc_ring_attempts_[i];
                     return DatagramState::OK;
                 }
                 std::memcpy(&dc_ring_status_[i], data, sizeof(DLStatus));
                 dc_ring_probe_[i] = RingProbe::ANSWERED;
                 return DatagramState::OK;
             };
+            auto error = [this, i](DatagramState const&)
+            {
+                ++dc_ring_attempts_[i];
+            };
             link_->addDatagram(Command::FPRD, createAddress(slaves_[i].address, reg::ESC_DL_STATUS), nullptr,
-                               sizeof(DLStatus), process, [](DatagramState const&){});
+                               sizeof(DLStatus), process, error);
         }
 
         if (not pending)

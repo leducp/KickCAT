@@ -391,6 +391,7 @@ namespace kickcat
         };
         std::vector<RingProbe> dc_ring_probe_;        // DL status read per slave to locate a break
         std::vector<DLStatus> dc_ring_status_;
+        std::vector<uint8_t> dc_ring_attempts_;       // probes back without an answer from the slave, or lost
         bool dc_ring_open_{false};                    // the delay targets describe the broken ring
         bool dc_ring_locating_{false};
         std::vector<nanoseconds> dc_delay_target_;    // per slave system time delay the register shall hold

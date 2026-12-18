@@ -2191,3 +2191,23 @@ TEST_F(DcRingTest, frmw_answer_without_the_reference_is_no_reference_reading)
     EXPECT_EQ(0, nominal->drop_remaining);
     EXPECT_FALSE(bus.referenceCaptured());
 }
+
+
+TEST_F(DcRingTest, lost_probe_answer_is_no_proof_of_a_cut_off_slave)
+{
+    createRing(5);
+    auto redundancy = std::make_shared<DropFilterSocket>(socket_redundancy_);
+    relink(socket_nominal_, redundancy);
+    bus_->init();
+    bus_->enableDC(1ms, 0ns, 0ns);
+
+    // The probes reach the tail through the redundancy copy: losing it leaves only the nominal copy, which missed the
+    // tail slaves rather than found them cut off.
+    redundancy->target_command = Command::FPRD;
+    redundancy->target_offset = reg::ESC_DL_STATUS;
+    redundancy->drop_remaining = 1;
+    net_->setLinkState(1, 2, false);
+    runCycles(5);
+    EXPECT_EQ(0, redundancy->drop_remaining);
+    expectDelaysMatchRing({2, 3, 4});
+}
