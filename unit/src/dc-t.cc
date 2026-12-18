@@ -525,6 +525,25 @@ TEST_F(DcBusTest, propagation_delay_line_topology)
 }
 
 
+TEST_F(DcBusTest, receive_times_latched_in_processing_direction)
+{
+    createSlaves(2, 100ns);
+    initBus();
+
+    // ET1200 receive time latch mode left in forwarding direction (e.g. by a previous master).
+    uint8_t mode = 1;
+    slaves_[1]->write(reg::DC_RECEIVE_TIME_LATCH_MODE, &mode, sizeof(mode));
+
+    bus_->fetchReceivedTimes();
+
+    for (size_t i = 0; i < slaves_.size(); ++i)
+    {
+        slaves_[i]->read(reg::DC_RECEIVE_TIME_LATCH_MODE, &mode, sizeof(mode));
+        EXPECT_EQ(0, mode) << "slave " << i;
+    }
+}
+
+
 TEST_F(DcBusTest, propagation_delay_tree_topology)
 {
     createSlaves(4, 100ns);
