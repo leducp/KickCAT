@@ -48,17 +48,23 @@ namespace kickcat
 
         bool isDCSupport() const;
 
-        // Retrieve the timestamp of a port (for DC)
-        nanoseconds portTime(uint8_t port);
+        /// \return bitmap of the ports with established communication (DL status)
+        uint8_t openPorts() const;
 
-        // Compute the delta time between port_a and port_b - handle the wrapping
-        nanoseconds portDelta(uint8_t port_a, uint8_t port_b);
+        /// \return true when the DC receive times of the open ports were latched and fetched
+        bool hasReceiveTimes() const;
 
-        /// \return active ports bitmap from DLStatus
-        uint8_t activePorts();
+        /// \return the open port the frame enters through, from the receive times
+        uint8_t earliestPort() const;
 
-        // Calculate previous active port (order: 0 - 3 - 1 - 2)
-        uint8_t prevPort(uint8_t port);
+        /// \return the open port the frame leaves through just before reaching port, walking from entry (order 0 - 3 - 1 - 2)
+        uint8_t previousOpenPort(uint8_t entry, uint8_t port) const;
+
+        /// \return receive time of port_to minus receive time of port_from, 32-bit wrap handled
+        nanoseconds receiveDelta(uint8_t port_from, uint8_t port_to) const;
+
+        /// \return time between the frame entering through entry and its last return from a branch (0 for a leaf)
+        nanoseconds receiveSpan(uint8_t entry) const;
 
         //-----------------------------------------------------------//
 

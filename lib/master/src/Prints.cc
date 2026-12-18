@@ -154,13 +154,14 @@ namespace kickcat
     {
         // Walk the parent map as a tree, delegating the node text to `label` so callers can
         // decorate a node with as much slave detail as they have on hand.
-        void printTopologyTree(std::unordered_map<uint16_t, uint16_t> const& topology_mapping,
+        void printTopologyTree(std::unordered_map<uint16_t, TopologyLink> const& topology_mapping,
                                std::function<std::string(uint16_t)> const& label)
         {
             std::unordered_map<uint16_t, std::vector<uint16_t>> children;
             std::vector<uint16_t> roots;
-            for (auto const& [child, parent] : topology_mapping)
+            for (auto const& [child, link] : topology_mapping)
             {
+                uint16_t const parent = link.parent;
                 if (child == parent)
                 {
                     roots.push_back(child);
@@ -214,7 +215,7 @@ namespace kickcat
     }
 
 
-    void print(std::unordered_map<uint16_t, uint16_t> const& topology_mapping)
+    void print(std::unordered_map<uint16_t, TopologyLink> const& topology_mapping)
     {
         printTopologyTree(topology_mapping, [](uint16_t address)
         {
@@ -223,7 +224,7 @@ namespace kickcat
     }
 
 
-    void print(std::unordered_map<uint16_t, uint16_t> const& topology_mapping, std::vector<Slave> const& slaves)
+    void print(std::unordered_map<uint16_t, TopologyLink> const& topology_mapping, std::vector<Slave> const& slaves)
     {
         printTopologyTree(topology_mapping, [&slaves](uint16_t address)
         {

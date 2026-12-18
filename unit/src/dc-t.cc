@@ -4,6 +4,8 @@
 // convergence are fully deterministic.
 #include <gtest/gtest.h>
 
+#include <algorithm>
+#include <array>
 #include <memory>
 #include <vector>
 
@@ -11,6 +13,7 @@
 #include "mocks/Time.h"
 
 #include "kickcat/Bus.h"
+#include "kickcat/Diagnostics.h"
 #include "kickcat/Link.h"
 #include "kickcat/LoopbackSocket.h"
 #include "kickcat/SocketNull.h"
@@ -132,6 +135,113 @@ namespace
             bus_->init();
         }
 
+        EmulatedESC& escOf(Slave const& slave)
+        {
+            for (auto& esc : slaves_)
+            {
+                uint16_t address = 0;
+                esc->read(reg::STATION_ADDR, &address, sizeof(address));
+                if (address == slave.address)
+                {
+                    return *esc;
+                }
+            }
+            throw std::runtime_error("no emulated ESC at this station address");
+        }
+
+        nanoseconds ecatReceivedTime(Slave const& slave)
+        {
+            uint64_t raw = 0;
+            escOf(slave).read(reg::DC_ECAT_RECEIVED_TIME, &raw, sizeof(raw));
+            return nanoseconds(raw);
+        }
+
+        Slave const& dcReference()
+        {
+            for (auto const& slave : bus_->slaves())
+            {
+                if (slave.isDCSupport())
+                {
+                    return slave;
+                }
+            }
+            throw std::runtime_error("no DC slave on the bus");
+        }
+
+        // Ground truth: the EPU latch offset of each slave from the reference clock, as the emulator
+        // physically latched it (no drift configured, so local clocks share the same base).
+        void expectDelaysMatchLatches()
+        {
+            auto& slaves = bus_->slaves();
+            nanoseconds const ref = ecatReceivedTime(dcReference());
+            for (size_t i = 0; i < slaves.size(); ++i)
+            {
+                if (not slaves[i].isDCSupport())
+                {
+                    continue;
+                }
+                int64_t const latched = (ecatReceivedTime(slaves[i]) - ref).count();
+                EXPECT_EQ(latched, slaves[i].delay.count()) << "bus slave " << i;
+
+                uint32_t delay_reg = 0;
+                escOf(slaves[i]).read(reg::DC_SYSTEM_TIME_DELAY, &delay_reg, sizeof(delay_reg));
+                EXPECT_EQ(static_cast<uint32_t>(latched), delay_reg) << "bus slave " << i << " DC_SYSTEM_TIME_DELAY";
+            }
+        }
+
+        void disableDC(size_t node)
+        {
+            uint16_t features = 0;
+            slaves_[node]->read(reg::ESC_FEATURES, &features, sizeof(features));
+            features = static_cast<uint16_t>(features & ~ESC::feature::DC_AVAILABLE);
+            slaves_[node]->write(reg::ESC_FEATURES, &features, sizeof(features));
+        }
+
+        uint16_t addressOf(size_t node)
+        {
+            uint16_t address = 0;
+            slaves_[node]->read(reg::STATION_ADDR, &address, sizeof(address));
+            return address;
+        }
+
+        // Expected wiring per node: {parent node, parent port, entry port}; a node that is its own parent is
+        // linked to the master.
+        void expectTopology(std::vector<std::array<size_t, 3>> const& expected, std::vector<size_t> const& ambiguous = {})
+        {
+            auto topology = getTopology(bus_->slaves());
+            ASSERT_EQ(expected.size(), topology.size());
+            for (size_t node = 0; node < expected.size(); ++node)
+            {
+                TopologyLink const& link = topology.at(addressOf(node));
+                EXPECT_EQ(addressOf(expected[node][0]), link.parent) << "node " << node;
+                if (expected[node][0] != node)
+                {
+                    EXPECT_EQ(expected[node][1], link.parent_port) << "node " << node;
+                }
+                EXPECT_EQ(expected[node][2], link.entry_port) << "node " << node;
+                bool const expect_ambiguous = std::find(ambiguous.begin(), ambiguous.end(), node) != ambiguous.end();
+                EXPECT_EQ(expect_ambiguous, link.ambiguous) << "node " << node;
+            }
+        }
+
+        // Bus position of each emulated node, to check the scan order.
+        std::vector<size_t> scanOrder()
+        {
+            std::vector<size_t> order;
+            for (auto const& slave : bus_->slaves())
+            {
+                EmulatedESC* target = &escOf(slave);
+                for (size_t node = 0; node < slaves_.size(); ++node)
+                {
+                    if (slaves_[node].get() == target)
+                    {
+                        order.push_back(node);
+                    }
+                }
+            }
+            return order;
+        }
+
         std::vector<std::unique_ptr<EmulatedESC>> slaves_;
         std::shared_ptr<LoopbackSocket> socket_;
         std::shared_ptr<DropFilterSocket> filter_;
@@ -162,6 +272,20 @@ namespace
             link_ = std::make_shared<Link>(socket_nominal_, socket_redundancy_, [](){});
             bus_ = std::make_unique<Bus>(link_);
             bus_->configureWaitLatency(0ns, 0ns);
+        }
+
+        Slave& busSlaveOf(size_t node)
+        {
+            uint16_t address = 0;
+            slaves_[node]->read(reg::STATION_ADDR, &address, sizeof(address));
+            for (auto& slave : bus_->slaves())
+            {
+                if (slave.address == address)
+                {
+                    return slave;
+                }
+            }
+            throw std::runtime_error("no bus slave at this station address");
         }
 
         std::vector<std::unique_ptr<EmulatedESC>> slaves_;
@@ -237,6 +361,229 @@ TEST_F(DcBusTest, propagation_delay_tree_topology)
     EXPECT_EQ(100ns, slaves[1].delay);
     EXPECT_EQ(200ns, slaves[2].delay);
     EXPECT_EQ(500ns, slaves[3].delay);
+    expectDelaysMatchLatches();
+    expectTopology({{0, 0, 0}, {0, 1, 0}, {0, 3, 0}, {2, 1, 0}});
+}
+
+
+TEST_F(DcBusTest, propagation_delay_reversed_slave_in_line)
+{
+    createSlaves(3, 100ns);
+
+    // Master -> A.p0, A.p1 -> B.p1 (B reversed), B.p0 -> C.p0.
+    // B is entered on port 1, so it processes the frame on the way back from C: scan order A, C, B.
+    auto& net = socket_->network();
+    net.connect(0, 1, 1, 1);
+    net.connect(1, 0, 2, 0);
+    net.setInjection(0, 0);
+
+    initBus();
+    bus_->enableDC(1ms, 0ns, 0ns);
+
+    EXPECT_EQ((std::vector<size_t>{0, 2, 1}), scanOrder());
+
+    auto& slaves = bus_->slaves();
+    ASSERT_EQ(3u, slaves.size());
+    EXPECT_EQ(0ns,   slaves[0].delay);   // A
+    EXPECT_EQ(200ns, slaves[1].delay);   // C
+    EXPECT_EQ(300ns, slaves[2].delay);   // B
+    expectDelaysMatchLatches();
+    expectTopology({{0, 0, 0}, {0, 1, 1}, {1, 0, 0}});
+}
+
+
+TEST_F(DcBusTest, propagation_delay_reversed_slave_with_branch)
+{
+    createSlaves(4, 100ns);
+
+    // Master -> A.p0, A.p1 -> B.p1 (B reversed), B.p0 -> C.p0, B.p3 -> D.p0.
+    // From port 1 B forwards 2 (closed) -> 0 (C, then EPU on the way back) -> 3 (D): scan order A, C, B, D.
+    auto& net = socket_->network();
+    net.connect(0, 1, 1, 1);
+    net.connect(1, 0, 2, 0);
+    net.connect(1, 3, 3, 0);
+    net.setInjection(0, 0);
+
+    initBus();
+    bus_->enableDC(1ms, 0ns, 0ns);
+
+    EXPECT_EQ((std::vector<size_t>{0, 2, 1, 3}), scanOrder());
+
+    auto& slaves = bus_->slaves();
+    ASSERT_EQ(4u, slaves.size());
+    EXPECT_EQ(0ns,   slaves[0].delay);   // A
+    EXPECT_EQ(200ns, slaves[1].delay);   // C
+    EXPECT_EQ(300ns, slaves[2].delay);   // B
+    EXPECT_EQ(400ns, slaves[3].delay);   // D
+    expectDelaysMatchLatches();
+    expectTopology({{0, 0, 0}, {0, 1, 1}, {1, 0, 0}, {1, 3, 0}});
+}
+
+
+TEST_F(DcBusTest, propagation_delay_reversed_junction)
+{
+    createSlaves(5, 100ns);
+
+    // Master -> A.p0, A.p1 -> B.p1 (B reversed junction), B.p2 -> C.p0, B.p0 -> D.p0, B.p3 -> E.p0.
+    // From port 1 B forwards 2 (C) -> 0 (D, then EPU) -> 3 (E): scan order A, C, D, B, E.
+    auto& net = socket_->network();
+    net.connect(0, 1, 1, 1);
+    net.connect(1, 2, 2, 0);
+    net.connect(1, 0, 3, 0);
+    net.connect(1, 3, 4, 0);
+    net.setInjection(0, 0);
+
+    initBus();
+    bus_->enableDC(1ms, 0ns, 0ns);
+
+    EXPECT_EQ((std::vector<size_t>{0, 2, 3, 1, 4}), scanOrder());
+
+    auto& slaves = bus_->slaves();
+    ASSERT_EQ(5u, slaves.size());
+    EXPECT_EQ(0ns,   slaves[0].delay);   // A
+    EXPECT_EQ(200ns, slaves[1].delay);   // C
+    EXPECT_EQ(400ns, slaves[2].delay);   // D
+    EXPECT_EQ(500ns, slaves[3].delay);   // B
+    EXPECT_EQ(600ns, slaves[4].delay);   // E
+    expectDelaysMatchLatches();
+    expectTopology({{0, 0, 0}, {0, 1, 1}, {1, 2, 0}, {1, 0, 0}, {1, 3, 0}});
+}
+
+
+TEST_F(DcBusTest, propagation_delay_line_with_non_dc_slave)
+{
+    createSlaves(3, 100ns);
+    disableDC(1);
+
+    initBus();
+    bus_->enableDC(1ms, 0ns, 0ns);
+
+    auto& slaves = bus_->slaves();
+    ASSERT_EQ(3u, slaves.size());
+    EXPECT_FALSE(slaves[1].isDCSupport());
+    EXPECT_EQ(0ns,   slaves[0].delay);
+    EXPECT_EQ(200ns, slaves[2].delay);
+    expectDelaysMatchLatches();
+}
+
+
+TEST_F(DcBusTest, propagation_delay_reversed_slave_behind_non_dc_slave)
+{
+    createSlaves(4, 100ns);
+    disableDC(1);
+
+    // Master -> A.p0, A.p1 -> N.p0 (non-DC), N.p1 -> B.p1 (B reversed), B.p0 -> C.p0: scan order A, N, C, B.
+    auto& net = socket_->network();
+    net.connect(0, 1, 1, 0);
+    net.connect(1, 1, 2, 1);
+    net.connect(2, 0, 3, 0);
+    net.setInjection(0, 0);
+
+    initBus();
+    bus_->enableDC(1ms, 0ns, 0ns);
+
+    EXPECT_EQ((std::vector<size_t>{0, 1, 3, 2}), scanOrder());
+
+    auto& slaves = bus_->slaves();
+    ASSERT_EQ(4u, slaves.size());
+    EXPECT_FALSE(slaves[1].isDCSupport());
+    EXPECT_EQ(0ns,   slaves[0].delay);   // A
+    EXPECT_EQ(300ns, slaves[2].delay);   // C
+    EXPECT_EQ(400ns, slaves[3].delay);   // B
+    expectDelaysMatchLatches();
+    // N has no receive times: Master -> A.p0, A.p1 -> B.p1, B.p0 -> N.p0, N.p1 -> C.p0 gives the same scan.
+    expectTopology({{0, 0, 0}, {0, 1, 0}, {1, 1, 1}, {2, 0, 0}}, {1, 2, 3});
+}
+
+
+TEST_F(DcBusTest, propagation_delay_reversed_slave_with_branch_non_dc_child)
+{
+    createSlaves(4, 100ns);
+    disableDC(2);
+
+    // Master -> A.p0, A.p1 -> B.p1 (B reversed), B.p0 -> C.p0 (non-DC), B.p3 -> D.p0: scan order A, C, B, D.
+    auto& net = socket_->network();
+    net.connect(0, 1, 1, 1);
+    net.connect(1, 0, 2, 0);
+    net.connect(1, 3, 3, 0);
+    net.setInjection(0, 0);
+
+    initBus();
+    bus_->enableDC(1ms, 0ns, 0ns);
+
+    EXPECT_EQ((std::vector<size_t>{0, 2, 1, 3}), scanOrder());
+
+    auto& slaves = bus_->slaves();
+    ASSERT_EQ(4u, slaves.size());
+    EXPECT_FALSE(slaves[1].isDCSupport());
+    EXPECT_EQ(0ns,   slaves[0].delay);   // A
+    EXPECT_EQ(300ns, slaves[2].delay);   // B
+    EXPECT_EQ(400ns, slaves[3].delay);   // D
+    expectDelaysMatchLatches();
+    expectTopology({{0, 0, 0}, {0, 1, 1}, {1, 0, 0}, {1, 3, 0}});
+}
+
+
+TEST_F(DcBusTest, propagation_delay_reversed_leaf_with_port0_closed)
+{
+    createSlaves(2, 100ns);
+
+    // Master -> A.p0, A.p1 -> B.p1 (B reversed), B.p0 unconnected: B's EPU sees the frame through the closed port 0 loop.
+    auto& net = socket_->network();
+    net.connect(0, 1, 1, 1);
+    net.setInjection(0, 0);
+
+    initBus();
+    bus_->enableDC(1ms, 0ns, 0ns);
+
+    EXPECT_EQ((std::vector<size_t>{0, 1}), scanOrder());
+
+    auto& slaves = bus_->slaves();
+    ASSERT_EQ(2u, slaves.size());
+    EXPECT_EQ(0ns,   slaves[0].delay);   // A
+    EXPECT_EQ(200ns, slaves[1].delay);   // B
+    expectDelaysMatchLatches();
+    expectTopology({{0, 0, 0}, {0, 1, 1}});
+}
+
+
+// Same scan (Q, R, S, X), same port states, same entry ports: only the receive times tell the two wirings apart.
+TEST_F(DcBusTest, reversed_slave_position_in_line_resolved_by_receive_times)
+{
+    for (int variant = 0; variant < 2; ++variant)
+    {
+        createSlaves(4, 100ns);     // nodes: 0 Q, 1 R, 2 X (reversed), 3 S
+        auto& net = socket_->network();
+        if (variant == 0)
+        {
+            // Q.p1 -> R.p0, R.p1 -> X.p1, X.p0 -> S.p0
+            net.connect(0, 1, 1, 0);
+            net.connect(1, 1, 2, 1);
+            net.connect(2, 0, 3, 0);
+        }
+        else
+        {
+            // Q.p1 -> X.p1, X.p0 -> R.p0, R.p1 -> S.p0
+            net.connect(0, 1, 2, 1);
+            net.connect(2, 0, 1, 0);
+            net.connect(1, 1, 3, 0);
+        }
+        net.setInjection(0, 0);
+
+        initBus();
+        bus_->enableDC(1ms, 0ns, 0ns);
+
+        EXPECT_EQ((std::vector<size_t>{0, 1, 3, 2}), scanOrder()) << "variant " << variant;
+        if (variant == 0)
+        {
+            expectTopology({{0, 0, 0}, {0, 1, 0}, {1, 1, 1}, {2, 0, 0}});
+        }
+        else
+        {
+            expectTopology({{0, 0, 0}, {2, 0, 0}, {0, 1, 1}, {1, 1, 0}});
+        }
+        expectDelaysMatchLatches();
+    }
 }
 
 
@@ -547,4 +894,54 @@ TEST_F(DcRingTest, split_ring_tail_segment_keeps_tracking_master_time)
     // The master-side view agrees: both frame copies are routed each cycle and the
     // tail slaves still report synchronized.
     EXPECT_TRUE(checkDCSync(*bus_, 10us));
+}
+
+
+TEST_F(DcRingTest, topology_of_a_ring_split_before_init)
+{
+    // Ring cut between node 0 and node 1: node 0 is reached from the nominal NIC, the tail from the redundancy
+    // NIC on node 2 port 1, which reaches node 1 on port 1 too (its port 0 faces the cut).
+    net_->setLinkState(0, 1, false);
+    ASSERT_FALSE(net_->ringIntact());
+
+    bus_->init();
+    bus_->fetchReceivedTimes();
+    auto topology = getTopology(bus_->slaves());
+    ASSERT_EQ(3u, topology.size());
+
+    TopologyLink const& head = topology.at(busSlaveOf(0).address);
+    EXPECT_EQ(busSlaveOf(0).address, head.parent);
+    EXPECT_EQ(0, head.entry_port);
+
+    TopologyLink const& tail = topology.at(busSlaveOf(2).address);
+    EXPECT_EQ(busSlaveOf(2).address, tail.parent);
+    EXPECT_EQ(1, tail.entry_port);
+
+    TopologyLink const& middle = topology.at(busSlaveOf(1).address);
+    EXPECT_EQ(busSlaveOf(2).address, middle.parent);
+    EXPECT_EQ(0, middle.parent_port);
+    EXPECT_EQ(1, middle.entry_port);
+
+    for (auto const& [address, link] : topology)
+    {
+        EXPECT_FALSE(link.ambiguous) << "slave " << address;
+    }
+}
+
+
+TEST_F(DcRingTest, topology_of_a_closed_ring)
+{
+    bus_->init();
+    bus_->fetchReceivedTimes();
+    auto topology = getTopology(bus_->slaves());
+    ASSERT_EQ(3u, topology.size());
+
+    EXPECT_EQ(busSlaveOf(0).address, topology.at(busSlaveOf(0).address).parent);
+    EXPECT_EQ(busSlaveOf(0).address, topology.at(busSlaveOf(1).address).parent);
+    EXPECT_EQ(busSlaveOf(1).address, topology.at(busSlaveOf(2).address).parent);
+    for (auto const& [address, link] : topology)
+    {
+        EXPECT_EQ(0, link.entry_port) << "slave " << address;
+        EXPECT_FALSE(link.ambiguous) << "slave " << address;
+    }
 }

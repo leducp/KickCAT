@@ -161,6 +161,10 @@ namespace kickcat
         ///         or if DC is not enabled. Otherwise UNKNOWN if a read failed, else SYNCHRONIZED.
         DCSyncStatus processDCSyncCheck(nanoseconds threshold = 1000ns, bool log_all = false);
 
+        // Latch (BWR 0x0900) then read every slave's DC receive times: needed by getTopology() to find
+        // the slaves entered through a port other than port 0.
+        void fetchReceivedTimes();
+
         /// \brief  Check if distributed clocks are synchronized
         /// \details Reads the system time difference register (0x092C) of each DC slave.
         ///          The value converges to zero when the slave is synchronized with the reference clock.
@@ -279,7 +283,6 @@ namespace kickcat
         void configureMailboxFMMUs();
 
         // DC helpers
-        void fetchReceivedTimes();
         void computePropagationDelay(nanoseconds master_time); // Master time (ref point is EtherCAT epoch, NOT UNIX epoch)
         void applyMasterTime();
 
