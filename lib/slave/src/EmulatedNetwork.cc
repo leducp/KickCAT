@@ -177,6 +177,7 @@ namespace kickcat
         visited[node] = true;
 
         recv_offset_[node][entry_port] = t_in;
+        recv_reached_[node][entry_port] = true;
         if (entry_port == 0)
         {
             epu_offset_[node] = t_in; // EPU sits right behind port 0 reception
@@ -200,6 +201,7 @@ namespace kickcat
                 nanoseconds t_child_out = buildReceiveTimes(port.peer_node, port.peer_port, t, visited);
                 t = t_child_out + CABLE_DELAY;
                 recv_offset_[node][p] = t;   // frame received back from the child branch
+                recv_reached_[node][p] = true;
                 if (p == 0)
                 {
                     epu_offset_[node] = t;   // EPU passage on the way back through port 0
@@ -298,6 +300,7 @@ namespace kickcat
         latching_hop_.assign(std::max(order_nominal_.size(), order_redundancy_.size()), false);
 
         recv_offset_.assign(n, std::array<nanoseconds, PORT_COUNT>{});
+        recv_reached_.assign(n, std::array<bool, PORT_COUNT>{});
         epu_offset_.assign(n, 0ns);
         std::vector<bool> visited_time(n, false);
         if (has_nominal)
@@ -307,6 +310,8 @@ namespace kickcat
         if (has_redundancy)
         {
             buildReceiveTimes(redundancy_node_, redundancy_port_, 0ns, visited_time);
+            // The redundant copy enters here even when the nominal walk already visited the node.
+            recv_reached_[redundancy_node_][redundancy_port_] = true;
         }
 
         computeDlStatus();
@@ -317,13 +322,17 @@ namespace kickcat
     {
         // Receive times latch the slave's local clock: a drifting slave latches
         // drifted timestamps, which is what the master's offset computation consumes.
+        // A port no frame enters keeps its previous value.
         EmulatedESC* esc = nodes_[node].esc;
-        uint32_t ports_raw[PORT_COUNT];
         for (uint8_t p = 0; p < PORT_COUNT; ++p)
         {
-            ports_raw[p] = static_cast<uint32_t>(esc->localClock(base + recv_offset_[node][p]).count());
+            if (not recv_reached_[node][p])
+            {
+                continue;
+            }
+            uint32_t raw = static_cast<uint32_t>(esc->localClock(base + recv_offset_[node][p]).count());
+            esc->write(static_cast<uint16_t>(reg::DC_RECEIVED_TIME + p * sizeof(raw)), &raw, sizeof(raw));
         }
-        esc->write(reg::DC_RECEIVED_TIME, ports_raw, sizeof(ports_raw));
 
         uint64_t epu = static_cast<uint64_t>(esc->localClock(base + epu_offset_[node]).count());
         esc->write(reg::DC_ECAT_RECEIVED_TIME, &epu, sizeof(epu));
