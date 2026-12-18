@@ -104,8 +104,9 @@ namespace kickcat
         class TopologySearch
         {
         public:
-            TopologySearch(std::vector<Slave> const& slaves, bool use_receive_times)
+            TopologySearch(std::vector<Slave> const& slaves, bool use_receive_times, bool port0_upstream)
                 : slaves_{slaves}
+                , port0_upstream_{port0_upstream}
             {
                 for (auto const& slave : slaves_)
                 {
@@ -145,6 +146,10 @@ namespace kickcat
                 if (timed_[i])
                 {
                     return {slave.earliestPort()};
+                }
+                if (port0_upstream_ and (open & 1))
+                {
+                    return {0};
                 }
 
                 std::vector<uint8_t> candidates;
@@ -451,6 +456,7 @@ namespace kickcat
             }
 
             std::vector<Slave> const& slaves_;
+            bool port0_upstream_;
             std::vector<bool> timed_;
             std::vector<bool> untimed_junction_from_;
             std::size_t budget_{SEARCH_BUDGET};
@@ -466,15 +472,21 @@ namespace kickcat
             return topology;
         }
 
+        // A slave without receive times is assumed entered through port 0 when it is open, the normal wiring,
+        // unless no wiring fits. Receive times that fit no wiring cannot be trusted (e.g. a closed ring: the frame
+        // never returns through the port wired to the master): then rebuild from the scan and the port states only.
         std::optional<TopologySearch> attempt;
-        attempt.emplace(slaves, true);
-        attempt->run();
-        if (not attempt->solution)
+        for (bool use_receive_times : {true, false})
         {
-            // Receive times that fit no wiring cannot be trusted (e.g. a closed ring: the frame never returns
-            // through the port wired to the master): rebuild from the scan and the port states only.
-            attempt.emplace(slaves, false);
-            attempt->run();
+            for (bool port0_upstream : {true, false})
+            {
+                if (attempt and attempt->solution)
+                {
+                    break;
+                }
+                attempt.emplace(slaves, use_receive_times, port0_upstream);
+                attempt->run();
+            }
         }
         TopologySearch const& search = *attempt;
         if (not search.solution)
