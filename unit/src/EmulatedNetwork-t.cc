@@ -644,3 +644,111 @@ TEST(EmulatedNetwork, broken_wire_splits_into_two_redundancy_paths)
     auto healed = discoverOrder(net, slaves, false, 4);
     EXPECT_EQ(healed, (std::vector<size_t>{0, 1, 2, 3}));
 }
+
+namespace
+{
+    // FPWR of the DL control register (0x0100:0x0101) of the slave at `station`.
+    bool writeDlControl(EmulatedNetwork& net, bool redundancy, uint16_t station, uint16_t value)
+    {
+        Frame frame;
+        frame.addDatagram(0, Command::FPWR, createAddress(station, reg::ESC_DL_CONTROL), &value, sizeof(value));
+        frame.finalize();
+        return net.route(frame, redundancy);
+    }
+
+    void setStation(EmulatedESC& esc, uint16_t station)
+    {
+        esc.write(reg::STATION_ADDR, &station, sizeof(station));
+    }
+}
+
+TEST(EmulatedNetwork, manually_closed_port_opens_the_ring)
+{
+    auto slaves = makeSlaves(3);
+    EmulatedNetwork net(pointers(slaves));
+    net.setRedundancyInjection(2, 1);
+    for (size_t i = 0; i < slaves.size(); ++i)
+    {
+        setStation(*slaves[i], static_cast<uint16_t>(0x1000 + i));
+    }
+    ASSERT_TRUE(writeDlControl(net, false, 0x1002, 0x0C00)); // tail: port 1 closed (0x0101[3:2] = 11)
+
+    // A closed port keeps its link but neither sends nor receives: the ring is a line from the nominal NIC, and the
+    // copy the redundancy NIC injects into the closed port is lost.
+    Frame frame;
+    uint16_t dummy = 0;
+    frame.addDatagram(0, Command::BRD, createAddress(0, reg::ESC_DL_STATUS), &dummy, sizeof(dummy));
+    frame.finalize();
+    EXPECT_FALSE(net.route(frame, true));
+    EXPECT_FALSE(net.ringIntact());
+    EXPECT_EQ((std::vector<size_t>{0, 1, 2}), discoverOrder(net, slaves, false, 3));
+
+    uint16_t const dl = dlStatus(*slaves[2]);
+    EXPECT_TRUE(pl(dl, 1));
+    EXPECT_TRUE(com(dl, 1));
+    EXPECT_TRUE(loop(dl, 1));
+    EXPECT_FALSE(loop(dl, 0));
+
+    // Reopened (auto) through the still open port 0: the ring closes again.
+    EXPECT_TRUE(writeDlControl(net, false, 0x1002, 0x0000));
+    discoverOrder(net, slaves, false, 3);
+    EXPECT_TRUE(net.ringIntact());
+    EXPECT_FALSE(loop(dlStatus(*slaves[2]), 1));
+}
+
+TEST(EmulatedNetwork, closed_head_port_feeds_the_whole_ring_from_the_redundancy_nic)
+{
+    auto slaves = makeSlaves(3);
+    EmulatedNetwork net(pointers(slaves));
+    net.setRedundancyInjection(2, 1);
+    for (size_t i = 0; i < slaves.size(); ++i)
+    {
+        setStation(*slaves[i], static_cast<uint16_t>(0x1000 + i));
+    }
+    ASSERT_TRUE(writeDlControl(net, false, 0x1000, 0x0300)); // head: port 0 closed
+
+    // The nominal copy is lost at the head; the redundancy copy runs to the head in forwarding direction, loops back
+    // through its EPU, and is processed on the way back: same processing order as a line.
+    uint16_t value = 0;
+    Frame frame;
+    frame.addDatagram(0, Command::BRD, createAddress(0, reg::ESC_DL_STATUS), &value, sizeof(value));
+    frame.finalize();
+    EXPECT_FALSE(net.route(frame, false));
+    EXPECT_EQ((std::vector<size_t>{0, 1, 2}), discoverOrder(net, slaves, true, 3));
+}
+
+TEST(EmulatedNetwork, frame_into_a_closed_slave_port_is_lost)
+{
+    auto slaves = makeSlaves(3);
+    EmulatedNetwork net(pointers(slaves));
+    setStation(*slaves[1], 0x1001);
+    ASSERT_TRUE(writeDlControl(net, false, 0x1001, 0x0300)); // middle slave: port 0, facing slave 0, closed
+
+    // Slave 0's port 1 still has its link: it sends the frame into a port that receives nothing.
+    Frame frame;
+    uint16_t value = 0;
+    frame.addDatagram(0, Command::BRD, createAddress(0, reg::ESC_DL_STATUS), &value, sizeof(value));
+    frame.finalize();
+    EXPECT_FALSE(net.route(frame, false));
+    EXPECT_FALSE(loop(dlStatus(*slaves[0]), 1));
+    EXPECT_TRUE(loop(dlStatus(*slaves[1]), 0));
+}
+
+TEST(EmulatedNetwork, temporary_loop_setting_reverts_after_about_one_second)
+{
+    auto slaves = makeSlaves(3);
+    EmulatedNetwork net(pointers(slaves));
+    net.setRedundancyInjection(2, 1);
+    setStation(*slaves[2], 0x1002);
+    ASSERT_TRUE(writeDlControl(net, false, 0x1002, 0x0C02)); // port 1 closed, temporary (0x0100[1])
+    discoverOrder(net, slaves, false, 3);
+    EXPECT_FALSE(net.ringIntact());
+
+    nanoseconds const expiry = since_ecat_epoch() + 1s;
+    while (since_ecat_epoch() < expiry)
+    {
+    }
+    discoverOrder(net, slaves, false, 3);
+    EXPECT_TRUE(net.ringIntact());
+    EXPECT_FALSE(loop(dlStatus(*slaves[2]), 1));
+}

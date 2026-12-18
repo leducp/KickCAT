@@ -59,6 +59,13 @@ namespace kickcat
         // + time-control-loop trim. This is the 0x910 view.
         nanoseconds localSystemTime() const;
 
+        // Loop settings in force (0x0101): a temporary setting (0x0100[1]) reverts to the previous one after
+        // about 1 s (datasheet sec2 2.4.1).
+        uint8_t loopControl();
+
+        // Instant the temporary loop setting reverts, nanoseconds::max() when none is pending.
+        nanoseconds loopRevertTime() const { return loop_revert_at_; }
+
     private:
         KICKCAT_PACKED_BEGIN
         struct Memory
@@ -238,6 +245,8 @@ namespace kickcat
         void configureSMs();
         void configureFmmus();
 
+        void dlControlWritten(uint32_t previous);
+
         // DC time machinery: both helpers self-filter on the accessed range, and are
         // only called from physically-addressed command paths, so the logical
         // (cyclic process data) path pays nothing.
@@ -252,6 +261,9 @@ namespace kickcat
         nanoseconds lastLogicalWrite_{now()};
 
         nanoseconds last_write_eeprom_{now()};
+
+        uint8_t     loop_saved_{0};                         // loop settings restored when a temporary one expires
+        nanoseconds loop_revert_at_{nanoseconds::max()};
 
         // Store-and-forward propagation delay: the time for a frame to pass from this
         // ESC to the next. Real (and, being a buffer model rather than cut-through,

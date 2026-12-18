@@ -374,8 +374,40 @@ namespace kickcat
 
     void EmulatedESC::processDatagram(DatagramHeader* header, void* data, uint16_t* wkc)
     {
+        uint32_t const dl_control = memory_.dl_control;
         processEcatRequest(header, data, wkc);
+        if (memory_.dl_control != dl_control)
+        {
+            dlControlWritten(dl_control);
+        }
         processInternalLogic();
+    }
+
+
+    void EmulatedESC::dlControlWritten(uint32_t previous)
+    {
+        constexpr uint32_t TEMPORARY_LOOP = 1 << 1;
+        if ((memory_.dl_control & TEMPORARY_LOOP) == 0)
+        {
+            loop_revert_at_ = nanoseconds::max();
+            return;
+        }
+        if (loop_revert_at_ == nanoseconds::max())
+        {
+            loop_saved_ = static_cast<uint8_t>(previous >> 8);
+        }
+        loop_revert_at_ = since_ecat_epoch() + 1s;
+    }
+
+
+    uint8_t EmulatedESC::loopControl()
+    {
+        if ((loop_revert_at_ != nanoseconds::max()) and (since_ecat_epoch() >= loop_revert_at_))
+        {
+            memory_.dl_control = (memory_.dl_control & ~uint32_t(0xFF02)) | (uint32_t(loop_saved_) << 8);
+            loop_revert_at_ = nanoseconds::max();
+        }
+        return static_cast<uint8_t>(memory_.dl_control >> 8);
     }
 
 
