@@ -169,13 +169,15 @@ namespace kickcat
             uint32_t delay;
             std::memcpy(&delay, memory_.DC + (reg::DC_SYSTEM_TIME_DELAY - reg::DC_RECEIVED_TIME), sizeof(delay));
 
-            // Datasheet sec1 9.1.3.3: dt = (local time + offset - propagation delay) - received.
+            // Datasheet sec1 9.1.3.3: dt = (local time + offset - propagation delay) - received, on the lower 32 bits
+            // of the received time: a delay above 2^31 acts as a negative one.
             // Simplifications vs a real ESC time control loop:
             //  - trim is a bounded slew of the local copy (at most one speed-counter-start
             //    unit, taken as ns, per update) instead of an oscillator speed adjustment
             //    that also acts between updates
             //  - speed counter diff (0x932) and its filter (0x935) are not modeled
-            int64_t dt = (processingSystemTime().count() - delay) - static_cast<int64_t>(received);
+            uint32_t const local = static_cast<uint32_t>(processingSystemTime().count());
+            int64_t dt = static_cast<int32_t>(local - delay - static_cast<uint32_t>(received));
 
             uint16_t speed_counter_start;
             std::memcpy(&speed_counter_start, memory_.DC + (reg::DC_SPEED_CNT_START - reg::DC_RECEIVED_TIME), sizeof(speed_counter_start));

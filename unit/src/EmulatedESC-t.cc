@@ -291,6 +291,26 @@ TEST(EmulatedESC, ecat_write_to_receive_times_discards_data)
     }
 }
 
+TEST(EmulatedESC, time_loop_takes_a_delay_above_2_pow_31_as_negative)
+{
+    // Datasheet sec. I 9.1.3.3: the loop compares the lower 32 bits, so the delay acts modulo 2^32.
+    EmulatedESC esc;
+    int32_t const delay = -300;
+    esc.write(reg::DC_SYSTEM_TIME_DELAY, &delay, sizeof(delay));
+
+    nanoseconds const instant = since_ecat_epoch();
+    esc.setProcessingTime(instant);
+    uint64_t received = static_cast<uint64_t>(esc.systemTimeAt(instant).count() + 300);
+    DatagramHeader header{Command::FPWR, 0, createAddress(0, reg::DC_SYSTEM_TIME), sizeof(received), 0, 0, 0, 0};
+    uint16_t wkc = 0;
+    esc.processDatagram(&header, &received, &wkc);
+    esc.setProcessingTime(nanoseconds::max());
+
+    uint32_t diff = 0;
+    esc.read(reg::DC_SYSTEM_TIME_DIFF, &diff, sizeof(diff));
+    EXPECT_EQ(0u, diff & 0x7FFFFFFF);
+}
+
 TEST(EmulatedESC, ecat_brd_or_merges_across_slaves)
 {
     // Two slaves answering the same BRD: the master must see the OR of both
