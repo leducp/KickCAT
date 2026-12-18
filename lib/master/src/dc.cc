@@ -548,37 +548,12 @@ namespace kickcat
     }
 
 
-    bool Bus::isDCSynchronized(nanoseconds threshold, bool log_all)
+    void Bus::sendDCSyncCheck(std::function<void(DatagramState const&)> const& error)
     {
         if (dc_slave_ == nullptr)
         {
-            return false;
+            return;
         }
-
-        struct DCSlaveSync
-        {
-            Slave* slave;
-            uint32_t time_diff_raw{0};
-        };
-        std::vector<DCSlaveSync> dc_syncs;
-
-        // process callbacks keep references into dc_syncs: no reallocation allowed past this point
-        size_t dc_slaves_count = 0;
-        for (auto const& slave : slaves_)
-        {
-            if (slave.isDCSupport() and &slave != dc_slave_)
-            {
-                ++dc_slaves_count;
-            }
-        }
-        dc_syncs.reserve(dc_slaves_count);
-
-        bool datagram_error = false;
-        auto error = [&datagram_error](DatagramState const& state)
-        {
-            dc_error("DC sync status: datagram %s\n", toString(state));
-            datagram_error = true;
-        };
 
         for (auto& slave : slaves_)
         {
@@ -587,41 +562,90 @@ namespace kickcat
                 continue;
             }
 
-            dc_syncs.push_back({&slave, 0});
-            auto& sync = dc_syncs.back();
-
-            auto process = [&sync](DatagramHeader const*, uint8_t const* data, uint16_t wkc)
+            slave.dc_time_diff.reset();
+            auto process = [&slave](DatagramHeader const*, uint8_t const* data, uint16_t wkc)
             {
                 if (wkc != 1)
                 {
                     return DatagramState::INVALID_WKC;
                 }
-                std::memcpy(&sync.time_diff_raw, data, sizeof(sync.time_diff_raw));
+
+                uint32_t raw;
+                std::memcpy(&raw, data, sizeof(raw));
+
+                // Sign-magnitude: bit 31 set when the local copy is greater than or equal to the received time
+                nanoseconds diff{raw & 0x7FFFFFFF};
+                if (raw & 0x80000000)
+                {
+                    diff = -diff;
+                }
+                slave.dc_time_diff = diff;
                 return DatagramState::OK;
             };
 
-            link_->addDatagram(Command::FPRD, createAddress(slave.address, reg::DC_SYSTEM_TIME_DIFF), nullptr, sizeof(sync.time_diff_raw), process, error);
+            link_->addDatagram(Command::FPRD, createAddress(slave.address, reg::DC_SYSTEM_TIME_DIFF), nullptr, sizeof(uint32_t), process, error);
         }
-        link_->processDatagrams();
+    }
 
-        bool synchronized = not datagram_error;
-        for (auto const& sync : dc_syncs)
+
+    DCSyncStatus Bus::processDCSyncCheck(nanoseconds threshold, bool log_all)
+    {
+        if (dc_slave_ == nullptr)
         {
-            // DC_SYSTEM_TIME_DIFF uses sign-magnitude encoding (bit 31 = sign, bits 30:0 = magnitude)
-            nanoseconds drift = nanoseconds(sync.time_diff_raw & 0x7FFFFFFF);
-            if (drift > threshold)
+            return DCSyncStatus::NOT_SYNCHRONIZED;
+        }
+
+        bool drifting = false;
+        bool unknown  = false;
+        for (auto const& slave : slaves_)
+        {
+            if (not slave.isDCSupport() or &slave == dc_slave_)
+            {
+                continue;
+            }
+
+            if (not slave.dc_time_diff.has_value())
+            {
+                dc_warning("DC slave %d: time difference unknown\n", slave.address);
+                unknown = true;
+                continue;
+            }
+
+            nanoseconds const diff = *slave.dc_time_diff;
+            if (abs(diff) > threshold)
             {
                 dc_warning("DC slave %d NOT synchronized: drift = %" PRId64 " ns (threshold = %" PRId64 " ns)\n",
-                           sync.slave->address, drift.count(), threshold.count());
-                synchronized = false;
+                           slave.address, diff.count(), threshold.count());
+                drifting = true;
             }
             else if (log_all)
             {
-                dc_info("DC slave %d synchronized: drift = %" PRId64 " ns\n",
-                        sync.slave->address, drift.count());
+                dc_info("DC slave %d synchronized: drift = %" PRId64 " ns\n", slave.address, diff.count());
             }
         }
 
-        return synchronized;
+        if (drifting)
+        {
+            return DCSyncStatus::NOT_SYNCHRONIZED;
+        }
+        if (unknown)
+        {
+            return DCSyncStatus::UNKNOWN;
+        }
+        return DCSyncStatus::SYNCHRONIZED;
+    }
+
+
+    bool Bus::isDCSynchronized(nanoseconds threshold, bool log_all)
+    {
+        auto error = [](DatagramState const& state)
+        {
+            dc_error("DC sync status: datagram %s\n", toString(state));
+        };
+
+        sendDCSyncCheck(error);
+        link_->processDatagrams();
+
+        return processDCSyncCheck(threshold, log_all) == DCSyncStatus::SYNCHRONIZED;
     }
 }
