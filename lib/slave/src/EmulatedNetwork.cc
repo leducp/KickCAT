@@ -1,5 +1,7 @@
 #include "kickcat/EmulatedNetwork.h"
 
+#include <algorithm>
+
 namespace kickcat
 {
     namespace
@@ -293,6 +295,8 @@ namespace kickcat
             walkFrame(redundancy_node_, redundancy_port_, order_redundancy_, exit_node, exit_port, budget);
         }
 
+        latching_hop_.assign(std::max(order_nominal_.size(), order_redundancy_.size()), false);
+
         recv_offset_.assign(n, std::array<nanoseconds, PORT_COUNT>{});
         epu_offset_.assign(n, 0ns);
         std::vector<bool> visited_time(n, false);
@@ -351,8 +355,9 @@ namespace kickcat
             uint16_t offset = static_cast<uint16_t>(header->address >> 16);
             bool latch = isPhysicalWrite(header->command) and (offset == reg::DC_RECEIVED_TIME);
 
-            for (auto const& hop : *order)
+            for (size_t i = 0; i < order->size(); ++i)
             {
+                Hop const& hop = (*order)[i];
                 if (hop.port0_closed)
                 {
                     if (header->circulating)
@@ -364,7 +369,10 @@ namespace kickcat
                     }
                     header->circulating = 1;
                 }
+                uint16_t wkc_before = *wkc;
                 nodes_[hop.node].esc->processDatagram(header, data, wkc);
+                // A WKC increment is the ESC's own address match: only addressed ESCs latch.
+                latching_hop_[i] = latch and (*wkc != wkc_before);
             }
 
             if (destroyed)
@@ -375,9 +383,12 @@ namespace kickcat
             if (latch)
             {
                 nanoseconds base = since_ecat_epoch();
-                for (auto const& hop : *order)
+                for (size_t i = 0; i < order->size(); ++i)
                 {
-                    writeReceiveTimes(hop.node, base);
+                    if (latching_hop_[i])
+                    {
+                        writeReceiveTimes((*order)[i].node, base);
+                    }
                 }
             }
         }
