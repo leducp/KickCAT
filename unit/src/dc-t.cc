@@ -181,6 +181,16 @@ TEST_F(DcBusTest, emulated_slaves_advertise_dc_support)
 }
 
 
+TEST_F(DcBusTest, init_bus_with_several_frames_in_flight)
+{
+    // Enough slaves for Link to split a broadcast phase over several frames before reading.
+    createSlaves(40, 100ns);
+    initBus();
+
+    EXPECT_EQ(40u, bus_->slaves().size());
+}
+
+
 TEST_F(DcBusTest, propagation_delay_line_topology)
 {
     createSlaves(3, 100ns);
