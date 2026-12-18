@@ -6,6 +6,7 @@
 
 #include <algorithm>
 #include <array>
+#include <map>
 #include <memory>
 #include <vector>
 
@@ -164,6 +165,49 @@ namespace
             }
         }
 
+        std::shared_ptr<AbstractSocket> inner_;
+    };
+
+
+    // Decorator over a socket: counts the datagrams sent through it, per command and register offset, and the most
+    // sent in one frame.
+    class CountingSocket final : public AbstractSocket
+    {
+    public:
+        CountingSocket(std::shared_ptr<AbstractSocket> inner)
+            : inner_(std::move(inner))
+        {
+        }
+
+        void open(std::string const& iface) override { inner_->open(iface); }
+        void setTimeout(nanoseconds timeout) override { inner_->setTimeout(timeout); }
+        void close() noexcept override { inner_->close(); }
+        int32_t read(void* data, int32_t size) override { return inner_->read(data, size); }
+
+        int32_t write(void const* data, int32_t size) override
+        {
+            Frame frame(data, size);
+            frame.resetContext();
+            while (true)
+            {
+                auto [header, payload, wkc] = frame.peekDatagram();
+                if (header == nullptr)
+                {
+                    break;
+                }
+                ++sent[{header->command, static_cast<uint16_t>(header->address >> 16)}];
+            }
+            return inner_->write(data, size);
+        }
+
+        int count(Command command, uint16_t offset)
+        {
+            return sent[{command, offset}];
+        }
+
+        std::map<std::pair<Command, uint16_t>, int> sent;
+
+    private:
         std::shared_ptr<AbstractSocket> inner_;
     };
 
@@ -346,6 +390,24 @@ namespace
             bus_->configureWaitLatency(0ns, 0ns);
         }
 
+        void disableDC(size_t node)
+        {
+            uint16_t features = 0;
+            slaves_[node]->read(reg::ESC_FEATURES, &features, sizeof(features));
+            features = static_cast<uint16_t>(features & ~ESC::feature::DC_AVAILABLE);
+            slaves_[node]->write(reg::ESC_FEATURES, &features, sizeof(features));
+        }
+
+        std::vector<int64_t> delayRegisters()
+        {
+            std::vector<int64_t> delays;
+            for (size_t node = 0; node < slaves_.size(); ++node)
+            {
+                delays.push_back(delayRegister(node));
+            }
+            return delays;
+        }
+
         bool loopsOpen()
         {
             for (size_t node = 0; node < slaves_.size(); ++node)
@@ -408,9 +470,14 @@ namespace
         // Both copies leave the master together, so the delay of a slave fed by the redundancy port is its passage
         // from that port minus the reference passage from the nominal port. Drift free slaves only: the latched
         // local times then share one time base.
-        void expectDelaysMatchRing(std::vector<size_t> const& tail, size_t reference = 0)
+        void expectDelaysMatchRing(std::vector<size_t> const& tail, size_t reference = 0,
+                                   std::vector<size_t> const& skip = {}, int64_t tolerance = 0)
         {
-            bus_->fetchReceivedTimes();
+            uint8_t latch = 0;
+            link_->addDatagram(Command::BWR, createAddress(0, reg::DC_RECEIVED_TIME), &latch, sizeof(latch),
+                               [](DatagramHeader const*, uint8_t const*, uint16_t) { return DatagramState::OK; },
+                               [](DatagramState const&) {});
+            link_->processDatagrams();
             size_t const last = slaves_.size() - 1;
             auto fromPort = [&](size_t node)
             {
@@ -424,18 +491,27 @@ namespace
             int64_t const ref = fromPort(reference);
             for (size_t node = 0; node < slaves_.size(); ++node)
             {
-                EXPECT_EQ(fromPort(node) - ref, delayRegister(node)) << "node " << node;
+                if (std::find(skip.begin(), skip.end(), node) != skip.end())
+                {
+                    continue;
+                }
+                EXPECT_LE(abs(fromPort(node) - ref - delayRegister(node)), tolerance) << "node " << node;
             }
         }
 
         // Every DC slave against the reference clock, at one instant.
-        int64_t worstClockError(nanoseconds bias_of_tail, std::vector<size_t> const& tail)
+        int64_t worstClockError(nanoseconds bias_of_tail, std::vector<size_t> const& tail, size_t reference = 0,
+                                std::vector<size_t> const& skip = {})
         {
             nanoseconds const instant = since_ecat_epoch();
-            nanoseconds const ref = slaves_[0]->systemTimeAt(instant);
+            nanoseconds const ref = slaves_[reference]->systemTimeAt(instant);
             int64_t worst = 0;
-            for (size_t node = 1; node < slaves_.size(); ++node)
+            for (size_t node = 0; node < slaves_.size(); ++node)
             {
+                if ((node == reference) or (std::find(skip.begin(), skip.end(), node) != skip.end()))
+                {
+                    continue;
+                }
                 nanoseconds error = slaves_[node]->systemTimeAt(instant) - ref;
                 if (std::find(tail.begin(), tail.end(), node) != tail.end())
                 {
@@ -1784,6 +1860,160 @@ TEST_F(DcRingTest, enable_dc_reopens_a_port_left_closed_by_an_aborted_measuremen
     net_->setLinkState(1, 2, false);
     runCycles(3);
     expectDelaysMatchRing({2, 3, 4});
+}
+
+
+TEST_F(DcRingTest, isolated_slave_is_skipped_and_the_break_located_once)
+{
+    createRing(5);
+    auto nominal = std::make_shared<CountingSocket>(socket_nominal_);
+    relink(nominal, socket_redundancy_);
+    bus_->init();
+    bus_->enableDC(1ms, 0ns, 0ns);
+    std::vector<int64_t> const nominal_delays = delayRegisters();
+
+    // Node 2 powered off: both its links are gone, it answers no one.
+    net_->setLinkState(1, 2, false);
+    net_->setLinkState(2, 3, false);
+    nominal->sent.clear();
+    runCycles(100);
+    EXPECT_LE(nominal->count(Command::FPRD, reg::ESC_DL_STATUS), 5);
+    expectDelaysMatchRing({3, 4}, 0, {2});
+
+    net_->setLinkState(1, 2, true);
+    net_->setLinkState(2, 3, true);
+    runCycles(3);
+    EXPECT_EQ(nominal_delays, delayRegisters());
+}
+
+
+TEST_F(DcRingTest, lost_delay_writes_are_retried_until_acknowledged)
+{
+    createRing(5);
+    auto nominal = std::make_shared<DropFilterSocket>(socket_nominal_);
+    auto redundancy = std::make_shared<DropFilterSocket>(socket_redundancy_);
+    relink(nominal, redundancy);
+    bus_->init();
+    bus_->enableDC(1ms, 0ns, 0ns);
+    std::vector<int64_t> const nominal_delays = delayRegisters();
+
+    // The frame carrying the tail delays, then the one restoring them, lost on their way in.
+    redundancy->target_command = Command::FPWR;
+    redundancy->target_offset = reg::DC_SYSTEM_TIME_DELAY;
+    redundancy->drop_remaining = 1;
+    net_->setLinkState(1, 2, false);
+    runCycles(5);
+    EXPECT_EQ(0, redundancy->drop_remaining);
+    expectDelaysMatchRing({2, 3, 4});
+
+    nominal->target_command = Command::FPWR;
+    nominal->target_offset = reg::DC_SYSTEM_TIME_DELAY;
+    nominal->drop_remaining = 1;
+    redundancy->drop_remaining = 1;
+    net_->setLinkState(1, 2, true);
+    runCycles(5);
+    EXPECT_EQ(0, nominal->drop_remaining);
+    EXPECT_EQ(nominal_delays, delayRegisters());
+}
+
+
+TEST_F(DcRingTest, break_handling_spreads_its_datagrams_over_cycles)
+{
+    createRing(60, 100ns);
+    auto nominal = std::make_shared<CountingSocket>(socket_nominal_);
+    relink(nominal, socket_redundancy_);
+    bus_->init();
+    bus_->enableDC(1ms, 0ns, 0ns);
+    runCycles(2);
+
+    // Ring datagrams of a cycle beside its FRMW: bounded, whatever the number of slaves.
+    net_->setLinkState(29, 30, false);
+    int most = 0;
+    for (int cycle = 0; cycle < 30; ++cycle)
+    {
+        nominal->sent.clear();
+        runCycles(1);
+        int const ring = nominal->count(Command::FPRD, reg::ESC_DL_STATUS)
+                       + nominal->count(Command::FPWR, reg::DC_SYSTEM_TIME_DELAY);
+        most = std::max(most, ring);
+    }
+    EXPECT_LE(most, 16);
+    std::vector<size_t> tail;
+    for (size_t node = 30; node < 60; ++node)
+    {
+        tail.push_back(node);
+    }
+    expectDelaysMatchRing(tail);
+}
+
+
+TEST_F(DcRingTest, reference_on_the_redundancy_side_of_the_break)
+{
+    createRing(5);
+    disableDC(0);                       // reference clock on node 1
+    slaves_[0]->setForwardingDelay(0ns);
+    bus_->init();
+    bus_->enableDC(1ms, 0ns, 0ns);
+
+    // The head has no receive times to time the loop through a closed port 0: the reference, cut on its port 0, is
+    // taken to process the frame as it enters, where the emulator places it one forwarding delay later.
+    net_->setLinkState(0, 1, false);
+    runCycles(3);
+    expectDelaysMatchRing({1, 2, 3, 4}, 1, {0}, 300);
+    slaves_[1]->setClockDrift(50.0);
+    runCycles(400);
+    EXPECT_LT(worstClockError(0ns, {}, 1, {0}), 1000);
+}
+
+
+TEST_F(DcRingTest, master_cable_cuts)
+{
+    createRing(5);
+    bus_->init();
+    bus_->enableDC(1ms, 0ns, 0ns);
+    std::vector<int64_t> const nominal_delays = delayRegisters();
+
+    // Head cable: every slave is fed by the redundancy port, the reference first through its closed port 0 loop, as
+    // in the measurement from the redundancy port.
+    net_->setMasterLinkState(false, false);
+    runCycles(3);
+    expectDelaysMatchRing({0, 1, 2, 3, 4});
+    net_->setMasterLinkState(false, true);
+    runCycles(3);
+    EXPECT_EQ(nominal_delays, delayRegisters());
+
+    // Tail cable: the ring opened where the measurement from the nominal port opened it.
+    net_->setMasterLinkState(true, false);
+    runCycles(3);
+    EXPECT_EQ(nominal_delays, delayRegisters());
+    expectDelaysMatchRing({});
+}
+
+
+TEST_F(DcRingTest, negative_tail_delay)
+{
+    // J.p3 -> L (a branch ahead of the ring), J.p1 -> R -> C -> D, the ring closing on D.p1. J and L without DC: the
+    // reference clock is R, behind the round trip through L.
+    createRing(5);
+    disableDC(0);
+    disableDC(1);
+    net_->connect(0, 3, 1, 0);
+    net_->connect(0, 1, 2, 0);
+    net_->connect(2, 1, 3, 0);
+    net_->connect(3, 1, 4, 0);
+    net_->setInjection(0, 0);
+    bus_->init();
+    bus_->enableDC(1ms, 0ns, 0ns);
+
+    // D, fed by the redundancy port, sees the frame before the reference sees the nominal copy. With its port 0
+    // closed J keeps two open ports and no receive times: D's loop through its cut port 0 is untimed, taken as entry
+    // where the emulator places it one forwarding delay later.
+    net_->setLinkState(3, 4, false);
+    runCycles(3);
+    expectDelaysMatchRing({4}, 2, {0, 1}, 300);
+    EXPECT_LT(delayRegister(4), 0);
+    runCycles(400);
+    EXPECT_LT(worstClockError(-1ms, {4}, 2, {0, 1}), 1300);
 }
 
 

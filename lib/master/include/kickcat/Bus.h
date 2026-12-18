@@ -317,8 +317,9 @@ namespace kickcat
         bool findRingPorts(std::size_t& head, uint8_t& head_port, std::size_t& tail, uint8_t& tail_port);
         void measureRing(std::size_t head, uint8_t head_port);
         void updateRingDelays();
+        void locateRingBreak(int& budget);
         void applyRingBreak();
-        void queueDelay(std::size_t slave, nanoseconds delay);
+        void writeRingDelays(int& budget);
 
         std::shared_ptr<AbstractLink> link_;
         std::vector<Slave> slaves_;
@@ -379,11 +380,19 @@ namespace kickcat
         std::vector<DcPassTiming> dc_forward_;  // last measurement from the nominal port
         std::vector<DcPassTiming> dc_reverse_;  // ring opened at the head, from the redundancy port; empty without a ring
         nanoseconds dc_closed_loop_{0};         // entry to EPU passage of a slave entered on port 1 with port 0 closed
-        std::vector<std::size_t> dc_ring_rewritten_;  // slaves running on break delays
-        std::vector<DLStatus> dc_ring_status_;        // DL status read to locate a break
-        bool dc_ring_open_{false};                    // break handled
-        bool dc_ring_locating_{false};                // DL status requested to locate a break
-        bool dc_ring_locate_failed_{false};
+        enum class RingProbe : uint8_t
+        {
+            PENDING,
+            ANSWERED,
+            UNREACHABLE,
+        };
+        std::vector<RingProbe> dc_ring_probe_;        // DL status read per slave to locate a break
+        std::vector<DLStatus> dc_ring_status_;
+        bool dc_ring_open_{false};                    // the delay targets describe the broken ring
+        bool dc_ring_locating_{false};
+        std::vector<nanoseconds> dc_delay_target_;    // per slave system time delay the register shall hold
+        std::vector<nanoseconds> dc_delay_written_;   // per slave system time delay the slave acknowledged
+        bool dc_delays_pending_{false};
 
         MailboxStatusFMMU mailbox_status_fmmu_{MailboxStatusFMMU::NONE};
 
