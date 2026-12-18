@@ -8,9 +8,20 @@
 
 namespace kickcat
 {
-    /// \brief return the topology of discovered network - To be called after bus.getDLStatus()
-    /// \return [key, value] pair : [slave adress, parent address] (the only slave that is its own parent is linked to the master)
-    std::unordered_map<uint16_t, uint16_t> getTopology(std::vector<Slave>& slaves);
+    struct TopologyLink
+    {
+        uint16_t parent;        // own address when the slave is linked to the master
+        uint8_t  parent_port;   // port of the parent the slave is wired to (0 when linked to the master)
+        uint8_t  entry_port;    // port the frame enters the slave through
+        bool     ambiguous;     // another wiring matching the scan places this link differently, or the search gave up.
+                                // A slave without DC receive times is taken as entered through port 0 when that fits.
+    };
+
+    /// \brief Rebuild the bus tree from the scan order, the DL status and, for DC slaves, the DC receive times
+    ///        which tell the slaves entered on a port other than 0 apart.
+    ///        To be called after bus.getDLStatus() and, for the receive times, bus.fetchReceivedTimes().
+    /// \return [slave address, link to its parent]
+    std::unordered_map<uint16_t, TopologyLink> getTopology(std::vector<Slave> const& slaves);
 
     template<typename T>
     void read_address(Slave& slave, uint16_t address, T& value, std::shared_ptr<Link> link)

@@ -13,7 +13,7 @@ TEST(Prints, slave_uninitialized_prints)
     // No check about the content (time consumming and unmaintainable).
 
     Slave slave;
-    std::unordered_map<uint16_t, uint16_t> topology({{0, 0}, {1, 0}, {2, 1}});
+    std::unordered_map<uint16_t, TopologyLink> topology({{0, {0, 0, 0, false}}, {1, {0, 1, 0, false}}, {2, {1, 1, 0, false}}});
 
     testing::internal::CaptureStdout();
     printInfo(slave);
