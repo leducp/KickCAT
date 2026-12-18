@@ -437,6 +437,7 @@ int main(int argc, char* argv[])
     printf("\n=== Topology ===\n");
     try
     {
+        bus.fetchReceivedTimes();
         print(getTopology(slaves), slaves);
     }
     catch (std::exception const& e)

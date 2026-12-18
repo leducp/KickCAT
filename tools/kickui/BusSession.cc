@@ -84,10 +84,10 @@ namespace kickcat::kickui
                 bus.processAwaitingFrames();
             }
 
-            std::unordered_map<uint16_t, uint16_t> parents;
+            std::unordered_map<uint16_t, TopologyLink> parents;
             try
             {
-                parents = getTopology(slaves);   // child address -> parent address
+                parents = getTopology(slaves);
                 info.valid = true;
             }
             catch (std::exception const& e)
@@ -110,7 +110,7 @@ namespace kickcat::kickui
                 auto it = parents.find(slave.address);
                 if (it != parents.end())
                 {
-                    node.parent_address = it->second;
+                    node.parent_address = it->second.parent;
                 }
                 node.open_ports = slave.countOpenPorts();
 
