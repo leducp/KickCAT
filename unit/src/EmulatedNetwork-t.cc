@@ -193,8 +193,13 @@ TEST(EmulatedNetwork, receive_time_latch_only_on_addressed_escs)
     };
 
     EXPECT_EQ(latchWith(Command::FPWR, 0x1001),                     (std::vector<bool>{false, true,  false}));
-    EXPECT_EQ(latchWith(Command::APWR, static_cast<uint16_t>(0 - 2)), (std::vector<bool>{false, false, true }));
     EXPECT_EQ(latchWith(Command::BWR,  0),                          (std::vector<bool>{true,  true,  true }));
+
+    // Only BWR and FPWR latch: other addressed writes just count the WKC.
+    EXPECT_EQ(latchWith(Command::APWR, static_cast<uint16_t>(0 - 2)), (std::vector<bool>{false, false, false}));
+    EXPECT_EQ(latchWith(Command::APRW, static_cast<uint16_t>(0 - 2)), (std::vector<bool>{false, false, false}));
+    EXPECT_EQ(latchWith(Command::FPRW, 0x1001),                     (std::vector<bool>{false, false, false}));
+    EXPECT_EQ(latchWith(Command::BRW,  0),                          (std::vector<bool>{false, false, false}));
 }
 
 TEST(EmulatedNetwork, receive_time_latch_leaves_closed_ports_untouched)
