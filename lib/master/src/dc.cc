@@ -972,7 +972,9 @@ namespace kickcat
 
             // Acknowledged once both the delay and the speed counter start that resets the loop filters after it
             // (ESC datasheet sec. II 2.15.2.3) are.
+            // The register content is unknown from the first write until its acknowledgement: it may have been applied.
             nanoseconds const delay = dc_delay_target_[i];
+            dc_delay_written_[i] = nanoseconds::min();
             dc_delay_acks_[i] = 0;
             auto process_delay = [this, i](DatagramHeader const*, uint8_t const*, uint16_t wkc)
             {

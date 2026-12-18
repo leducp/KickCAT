@@ -2211,3 +2211,29 @@ TEST_F(DcRingTest, lost_probe_answer_is_no_proof_of_a_cut_off_slave)
     EXPECT_EQ(0, redundancy->drop_remaining);
     expectDelaysMatchRing({2, 3, 4});
 }
+
+
+TEST_F(DcRingTest, unacknowledged_break_delay_is_restored_on_heal)
+{
+    createRing(5);
+    auto redundancy = std::make_shared<ReplyDropSocket>(socket_redundancy_);
+    relink(socket_nominal_, redundancy);
+    bus_->init();
+    bus_->enableDC(1ms, 0ns, 0ns);
+    std::vector<int64_t> const nominal_delays = delayRegisters();
+
+    // The tail delays reach the slaves but none of their answers comes back before the ring heals.
+    redundancy->target_command = Command::FPWR;
+    redundancy->target_offset = reg::DC_SYSTEM_TIME_DELAY;
+    redundancy->drop_remaining = -1;
+    net_->setLinkState(1, 2, false);
+    runCycles(3);
+    ASSERT_NE(nominal_delays, delayRegisters());
+
+    // The master sees the heal one cycle late: answers lost up to then too.
+    net_->setLinkState(1, 2, true);
+    runCycles(1);
+    redundancy->drop_remaining = 0;
+    runCycles(3);
+    EXPECT_EQ(nominal_delays, delayRegisters());
+}
