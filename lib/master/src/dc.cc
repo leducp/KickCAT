@@ -60,11 +60,15 @@ namespace kickcat
         dc_ring_locating_ = false;
         dc_delays_pending_ = false;
 
-        // Back to automatic loops (as init() sets them): a measurement aborted less than ~1 s ago may have left a port
-        // closed, the ring would look broken. The DL status read sees the ring as it is then.
-        uint8_t const auto_loops = 0;
-        broadcastWrite(reg::ESC_DL_PORT, &auto_loops, sizeof(auto_loops));
-        fetchDL();
+        // A previous measurement that could not reopen its port left the ring looking broken.
+        if (dc_port_left_closed_)
+        {
+            writeRegister(*link_, dc_left_closed_address_, reg::ESC_DL_CONTROL, dc_left_closed_control_);
+            dc_port_left_closed_ = false;
+            uint16_t status = 0;
+            readRegister(*link_, dc_left_closed_address_, reg::ESC_DL_STATUS, status);
+            fetchDL();
+        }
 
         std::size_t head = 0;
         std::size_t tail = 0;
@@ -319,6 +323,13 @@ namespace kickcat
             return false;
         };
 
+        auto leftClosed = [this, &slave, control]()
+        {
+            dc_port_left_closed_ = true;
+            dc_left_closed_address_ = slave.address;
+            dc_left_closed_control_ = control;
+        };
+
         try
         {
             writeRegister(*link_, slave.address, reg::ESC_DL_CONTROL, closed);
@@ -332,12 +343,14 @@ namespace kickcat
             if (not reopen())
             {
                 dc_error("Slave %d: port %d still closed after a failed DC measurement\n", slave.address, port);
+                leftClosed();
             }
             throw;
         }
 
         if (not reopen())
         {
+            leftClosed();
             THROW_ERROR("Port closed for the DC measurement could not be reopened");
         }
         settle();

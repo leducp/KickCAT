@@ -380,6 +380,9 @@ namespace kickcat
         std::vector<DcPassTiming> dc_forward_;  // last measurement from the nominal port
         std::vector<DcPassTiming> dc_reverse_;  // ring opened at the head, from the redundancy port; empty without a ring
         nanoseconds dc_closed_loop_{0};         // entry to EPU passage of a slave entered on port 1 with port 0 closed
+        bool dc_port_left_closed_{false};       // a measurement could not reopen its port: DL control to write back
+        uint16_t dc_left_closed_address_{0};
+        uint16_t dc_left_closed_control_{0};
         enum class RingProbe : uint8_t
         {
             PENDING,

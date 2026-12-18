@@ -1036,6 +1036,22 @@ TEST_F(DcBusTest, reversed_slave_position_in_line_resolved_by_receive_times)
 }
 
 
+TEST_F(DcBusTest, enable_dc_leaves_the_loop_settings_alone)
+{
+    createSlaves(4, 100ns);
+    initBus();
+
+    // A port the application closed on purpose: not the DC measurement's business.
+    uint16_t const closed = 0x0C00;
+    writeRegister(*link_, bus_->slaves()[3].address, reg::ESC_DL_CONTROL, closed);
+    bus_->enableDC(1ms, 0ns, 0ns);
+
+    uint16_t control = 0;
+    slaves_[3]->read(reg::ESC_DL_CONTROL, &control, sizeof(control));
+    EXPECT_EQ(closed, control);
+}
+
+
 TEST_F(DcBusTest, enable_dc_configures_time_loop_and_sync0)
 {
     createSlaves(3, 100ns);
@@ -1854,15 +1870,26 @@ TEST_F(DcRingTest, lost_answer_to_the_port_close_still_reopens_it)
 TEST_F(DcRingTest, enable_dc_reopens_a_port_left_closed_by_an_aborted_measurement)
 {
     createRing(5);
+    auto nominal = std::make_shared<DropFilterSocket>(socket_nominal_);
+    auto redundancy = std::make_shared<DropFilterSocket>(socket_redundancy_);
+    relink(nominal, redundancy);
     bus_->init();
 
-    // An aborted measurement left the tail port closed, its temporary setting still running.
-    uint16_t const closed = 0x0C02;
-    writeRegister(*link_, busSlaveOf(4).address, reg::ESC_DL_CONTROL, closed);
-    uint16_t dl_status = 0;
-    readRegister(*link_, busSlaveOf(0).address, reg::ESC_DL_STATUS, dl_status);
-    ASSERT_FALSE(link_->isRingClosed());
+    // Every attempt to reopen the tail port lost: the measurement gives up with the port closed.
+    for (auto filter : {nominal, redundancy})
+    {
+        filter->target_command = Command::FPWR;
+        filter->target_offset = reg::ESC_DL_CONTROL;
+        filter->skip_remaining = 3;
+        filter->drop_remaining = -1;
+    }
+    EXPECT_THROW(bus_->enableDC(1ms, 0ns, 0ns), Error);
+    EXPECT_FALSE(loopsOpen());
 
+    for (auto filter : {nominal, redundancy})
+    {
+        filter->drop_remaining = 0;
+    }
     bus_->enableDC(1ms, 0ns, 0ns);
     EXPECT_TRUE(loopsOpen());
 
