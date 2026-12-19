@@ -377,6 +377,8 @@ namespace kickcat
         uint64_t relay_ref_time_{0};           // reference 0x0910 read by the last answered FRMW...
         nanoseconds relay_stamp_{0};           // ...and the master time its payload was stamped with
         bool relay_valid_{false};
+        uint64_t dc_prefill_sent_{0};          // payload and stamp of the FRMW in flight
+        nanoseconds dc_prefill_stamp_{0};
         nanoseconds dc_prefill_shift_{0};      // taken off the relayed time so that no delay is negative
 
         std::vector<DcPassTiming> dc_forward_;  // last measurement from the nominal port

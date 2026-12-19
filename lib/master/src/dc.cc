@@ -805,7 +805,10 @@ namespace kickcat
             raw_now = relay_ref_time_ + static_cast<uint64_t>((now - relay_stamp_).count()) + 1;
         }
         raw_now -= static_cast<uint64_t>(dc_prefill_shift_.count());
-        auto capture_ref = [this, now, raw_now](DatagramHeader const*, uint8_t const* data, uint16_t wkc)
+        dc_prefill_sent_ = raw_now;
+        dc_prefill_stamp_ = now;
+
+        auto capture_ref = [this](DatagramHeader const*, uint8_t const* data, uint16_t wkc)
         {
             if (wkc == 0)
             {
@@ -817,7 +820,7 @@ namespace kickcat
             // Writers count in the wkc too: the payload coming back as sent means no copy passed the reference.
             uint64_t read = 0;
             std::memcpy(&read, data, sizeof(uint64_t));
-            if (read == raw_now)
+            if (read == dc_prefill_sent_)
             {
                 last_ref_time_valid_ = false;
                 return DatagramState::OK;
@@ -826,10 +829,11 @@ namespace kickcat
             last_ref_system_time_ = read;
             last_ref_time_valid_ = true;
             relay_ref_time_ = last_ref_system_time_;
-            relay_stamp_ = now;
+            relay_stamp_ = dc_prefill_stamp_;
             relay_valid_ = true;
             return DatagramState::OK;
         };
+        static_assert(sizeof(capture_ref) <= 2 * sizeof(void*), "kept within std::function's inline storage: no allocation per cycle");
         link_->addDatagram(Command::FRMW, createAddress(dc_slave_->address, reg::DC_SYSTEM_TIME), &raw_now, sizeof(uint64_t), capture_ref, error);
 
         // After the FRMW: break handling only takes the datagram slots left.
