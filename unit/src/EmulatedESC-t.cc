@@ -72,6 +72,10 @@ TEST(EmulatedESC, ecat_aprd_apwr_registers)
         {
             continue;   // receive times: ECAT writes latch, their data is discarded
         }
+        if (address == reg::ESC_FEATURES)
+        {
+            continue;   // overwriting the features would remove the DC registers
+        }
 
         uint64_t read_test = 0;
         uint16_t wkc = 0;
@@ -220,6 +224,10 @@ TEST(EmulatedESC, ecat_bxx_registers)
         if ((address >= reg::DC_RECEIVED_TIME) and (address < reg::DC_SYSTEM_TIME))
         {
             continue;   // receive times: ECAT writes latch, their data is discarded
+        }
+        if (address == reg::ESC_FEATURES)
+        {
+            continue;   // overwriting the features would remove the DC registers
         }
 
         uint64_t read_test = 0;
@@ -847,3 +855,28 @@ TEST(EmulatedESC, watchdog_inactive_without_outputs)
     EXPECT_EQ(counter, 0);
 }
 
+
+TEST(EmulatedESC, ecat_access_to_dc_registers_without_dc_does_not_count)
+{
+    EmulatedESC esc;
+    uint16_t features = 0;
+    esc.read(reg::ESC_FEATURES, &features, sizeof(features));
+    features = static_cast<uint16_t>(features & ~ESC::feature::DC_AVAILABLE);
+    esc.write(reg::ESC_FEATURES, &features, sizeof(features));
+
+    uint64_t data = 0;
+    uint16_t wkc = 0;
+    DatagramHeader header{Command::FRMW, 0, 0, sizeof(uint64_t), 0, 0, 0, 0};
+    header.address = createAddress(0x1234, reg::DC_SYSTEM_TIME);
+    esc.processDatagram(&header, &data, &wkc);
+    EXPECT_EQ(0, wkc);
+
+    header.command = Command::BRD;
+    header.address = createAddress(0, reg::DC_ECAT_RECEIVED_TIME);
+    esc.processDatagram(&header, &data, &wkc);
+    EXPECT_EQ(0, wkc);
+
+    header.address = createAddress(0, reg::DC_RECEIVED_TIME);
+    esc.processDatagram(&header, &data, &wkc);
+    EXPECT_EQ(1, wkc);
+}
