@@ -157,8 +157,18 @@ namespace kickcat
                 THROW_ERROR_DATAGRAM("Error while fetching slave DC received times", state);
             };
 
+            // Without DC an ESC has no DC register (ESC datasheet sec. I 17.3), a 2-port one not even the receive
+            // times (sec. I 9.1.2): the access does not count.
             auto process = [&slave](DatagramHeader const*, uint8_t const* data, uint16_t wkc)
             {
+                if ((wkc == 0) and (not slave.isDCSupport()))
+                {
+                    for (auto& time : slave.dc_received_time)
+                    {
+                        time = 0ns;
+                    }
+                    return DatagramState::OK;
+                }
                 if (wkc != 1)
                 {
                     return DatagramState::INVALID_WKC;
@@ -176,6 +186,11 @@ namespace kickcat
 
             auto process_ecat = [&slave](DatagramHeader const*, uint8_t const* data, uint16_t wkc)
             {
+                if ((wkc == 0) and (not slave.isDCSupport()))
+                {
+                    slave.dc_ecat_received_time = 0ns;
+                    return DatagramState::OK;
+                }
                 if (wkc != 1)
                 {
                     return DatagramState::INVALID_WKC;
