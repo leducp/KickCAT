@@ -69,6 +69,7 @@ namespace kickcat
 
         /// \return false when locate() finds nothing whatever the counts: a link of the topology is ambiguous, a slave
         ///         has no receive times (a wiring guessed from the scan alone), or the ends do not fit the topology
+        ///         or the port descriptors
         bool usable() const;
 
         /// \brief Allocation free.

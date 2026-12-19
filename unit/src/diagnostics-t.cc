@@ -437,6 +437,10 @@ TEST_F(RingWithJunctions, locate_ring_cut_needs_ends_that_fit_the_topology)
     EXPECT_TRUE(locateFrom(SlavePort{H, 0}, SlavePort{J2, 2}).empty());     // tail port leads to T
     EXPECT_TRUE(locateFrom(SlavePort{H, 0}, SlavePort{T, 0}).empty());      // tail port leads to J2
     EXPECT_TRUE(locateFrom(SlavePort{H, 0}, SlavePort{42, 1}).empty());     // no such slave
+    EXPECT_TRUE(locateFrom(SlavePort{H, 0}, SlavePort{T, 4}).empty());      // no such port
+    slaves[T].esc.ports = 0xF3;                                             // port 1 not implemented
+    EXPECT_TRUE(locateFrom(SlavePort{H, 0}, SlavePort{T, 1}).empty());
+    slaves[T].esc.ports = 0xFF;
 
     // Two segments, each linked to a master port: measured on a ring that was already broken.
     topology[T] = TopologyLink{T, 0, 0, false};
