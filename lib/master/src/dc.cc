@@ -1236,6 +1236,13 @@ namespace kickcat
             };
             auto times = [this, i](DatagramHeader const*, uint8_t const* data, uint16_t wkc)
             {
+                // Without DC an ESC has no DC register (ESC datasheet sec. I 17.3), a 2-port one not even the receive
+                // times (sec. I 9.1.2): it is timed as wire.
+                if ((wkc == 0) and (not slaves_[i].isDCSupport()))
+                {
+                    dc_measure_reads_[i] |= READ_RECEIVE_TIMES;
+                    return DatagramState::OK;
+                }
                 if (wkc == 1)
                 {
                     Slave& slave = dc_measure_[i];

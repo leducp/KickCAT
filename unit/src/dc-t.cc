@@ -219,6 +219,56 @@ namespace
     };
 
 
+    // Decorator over a socket: answers the receive time reads (FPRD 0x0900) of one station with a working counter of
+    // 0, as a 2-port ESC without DC does (ESC datasheet sec. I 9.1.2), and counts them.
+    class NoReceiveTimesSocket final : public AbstractSocket
+    {
+    public:
+        NoReceiveTimesSocket(std::shared_ptr<AbstractSocket> inner, uint16_t station)
+            : inner_(std::move(inner))
+            , station_(station)
+        {
+        }
+
+        void open(std::string const& iface) override { inner_->open(iface); }
+        void setTimeout(nanoseconds timeout) override { inner_->setTimeout(timeout); }
+        void close() noexcept override { inner_->close(); }
+        int32_t write(void const* data, int32_t size) override { return inner_->write(data, size); }
+
+        int32_t read(void* data, int32_t size) override
+        {
+            int32_t const received = inner_->read(data, size);
+            uint8_t* cursor = static_cast<uint8_t*>(data) + sizeof(EthernetHeader) + sizeof(EthercatHeader);
+            uint8_t const* end = static_cast<uint8_t*>(data) + received;
+            while ((received > 0) and ((cursor + sizeof(DatagramHeader)) <= end))
+            {
+                DatagramHeader header;
+                std::memcpy(&header, cursor, sizeof(header));
+                uint8_t* payload = cursor + sizeof(DatagramHeader);
+                uint16_t const position = static_cast<uint16_t>(header.address & 0xFFFF);
+                uint16_t const offset = static_cast<uint16_t>(header.address >> 16);
+                if ((header.command == Command::FPRD) and (position == station_) and (offset == reg::DC_RECEIVED_TIME))
+                {
+                    std::memset(payload, 0, header.len + sizeof(uint16_t));
+                    ++reads;
+                }
+                if (not header.multiple)
+                {
+                    break;
+                }
+                cursor = payload + header.len + sizeof(uint16_t);
+            }
+            return received;
+        }
+
+        int reads{0};
+
+    private:
+        std::shared_ptr<AbstractSocket> inner_;
+        uint16_t station_;
+    };
+
+
     // Bus exposing what the cyclic FRMW captured.
     class ProbeBus final : public Bus
     {
@@ -2467,4 +2517,29 @@ TEST_F(DcRingTest, relayed_time_moves_once_the_delays_are_acknowledged)
     redundancy->drop_remaining = 0;
     runCycles(3);
     EXPECT_EQ(600ns, bus.prefillShift());
+}
+
+
+TEST_F(DcRingTest, slave_without_dc_on_the_ring_is_measured_as_wire)
+{
+    createRing(5);
+    disableDC(2);
+    bus_->init();
+    uint16_t const station = busSlaveOf(2).address;
+    auto nominal = std::make_shared<NoReceiveTimesSocket>(socket_nominal_, station);
+    auto redundancy = std::make_shared<NoReceiveTimesSocket>(socket_redundancy_, station);
+    link_ = std::make_shared<Link>(nominal, redundancy, [](){});
+    bus_ = std::make_unique<Bus>(link_);
+    bus_->configureWaitLatency(0ns, 0ns);
+    bus_->init();
+    bus_->enableDC(1ms, 0ns, 0ns);
+
+    // The broken ring is measured once: node 2's empty answer is no reason to read it again.
+    nominal->reads = 0;
+    redundancy->reads = 0;
+    net_->setLinkState(3, 4, false);
+    runCycles(12);
+    EXPECT_EQ(1, nominal->reads);
+    EXPECT_EQ(1, redundancy->reads);
+    expectDelaysMatchRing({4}, 0, {2});
 }
