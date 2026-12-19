@@ -76,7 +76,8 @@ namespace kickcat
         /// \param reached_from_redundancy  working counter of the copy sent on the redundancy NIC
         /// \return every cut of the ring path consistent with these working counters, from the nominal NIC side to the
         ///         redundancy one; several when slaves that do not count sit between the candidates. Empty when no
-        ///         single cut fits (a slave or a branch was lost, not only a ring link).
+        ///         single cut fits (a slave or a branch was lost, not only a ring link), except that a lost slave
+        ///         adding nothing to the counter goes unnoticed (with countDCSlaves, a slave without DC).
         ///         An intact ring matches the cut of the cable from the redundancy NIC: call only on a broken ring.
         Candidates locate(uint16_t reached_from_nominal, uint16_t reached_from_redundancy) const;
 
