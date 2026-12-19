@@ -23,7 +23,7 @@ namespace kickcat
         memory_.ffmus_supported = 8;
         memory_.sync_managers_supported = 8;
         memory_.ram_size        = 60;       // 60KB, IP Core max
-        memory_.port_desc       = 0x0f;     // 2 ports (0, 1), MII
+        memory_.port_desc       = 0xff;     // 4 ports, MII: any port may be wired in an emulated topology
         memory_.esc_features    = 0x01cc;
 
         // Default value is 'Request INIT State'
