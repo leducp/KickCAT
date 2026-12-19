@@ -16,6 +16,16 @@ namespace kickcat
         constexpr nanoseconds MAX_DELTA = nanoseconds(uint64_t(1) << 31);
         constexpr std::size_t NO_CHILD = static_cast<std::size_t>(-1);
 
+        // ESC datasheet sec. II 2.1.7, port descriptor: 00 is a port not implemented.
+        bool isImplemented(Slave const& slave, uint8_t port)
+        {
+            if (port >= 4)
+            {
+                return false;
+            }
+            return ((slave.esc.ports >> (2 * port)) & 0x3) != 0;
+        }
+
         uint8_t orderIndex(uint8_t port)
         {
             uint8_t index = 0;
@@ -579,6 +589,10 @@ namespace kickcat
         }
         std::size_t const head_index = head_it->second;
         std::size_t const tail_index = tail_it->second;
+        if ((not isImplemented(slaves[head_index], head.port)) or (not isImplemented(slaves[tail_index], tail.port)))
+        {
+            return;
+        }
 
         std::vector<std::size_t> parent(count);
         std::vector<uint8_t> parent_port(count);
