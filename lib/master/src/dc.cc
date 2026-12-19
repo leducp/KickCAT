@@ -801,8 +801,7 @@ namespace kickcat
         // cycle loop.
         if (relay_valid_)
         {
-            // 1 ns off the exact prediction, so that a reference read always differs from the payload as sent.
-            raw_now = relay_ref_time_ + static_cast<uint64_t>((now - relay_stamp_).count()) + 1;
+            raw_now = relay_ref_time_ + static_cast<uint64_t>((now - relay_stamp_).count());
         }
         raw_now -= static_cast<uint64_t>(dc_prefill_shift_.count());
         dc_prefill_sent_ = raw_now;
@@ -817,7 +816,10 @@ namespace kickcat
                 return DatagramState::INVALID_WKC;
             }
 
-            // Writers count in the wkc too: the payload coming back as sent means no copy passed the reference.
+            dc_ring_split_ = {link_->nominalCopyWkc(), wkc};
+
+            // Writers count in the wkc too: the payload coming back as sent means no copy passed the reference (or,
+            // rarely, that the prediction was exact: one sample coasted).
             uint64_t read = 0;
             std::memcpy(&read, data, sizeof(uint64_t));
             if (read == dc_prefill_sent_)
@@ -825,7 +827,6 @@ namespace kickcat
                 last_ref_time_valid_ = false;
                 return DatagramState::OK;
             }
-            dc_ring_split_ = {link_->nominalCopyWkc(), wkc};
             last_ref_system_time_ = read;
             last_ref_time_valid_ = true;
             relay_ref_time_ = last_ref_system_time_;

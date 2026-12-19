@@ -2133,11 +2133,10 @@ TEST_F(DcRingTest, tail_error_follows_the_send_skew_between_the_master_ports)
         return (slaves_[3]->systemTimeAt(instant) - slaves_[0]->systemTimeAt(instant)).count();
     };
 
-    // A constant skew between the two ports: the tail lags by that much, less the 1 ns added to the prefill. The
-    // master cannot see it.
+    // A constant skew between the two ports: the tail lags by that much, the master cannot see it.
     net_->setSendLatency(true, 2500ns);
     runCycles(10);
-    EXPECT_EQ(-2499, tailError());
+    EXPECT_EQ(-2500, tailError());
 
     // Send latency jitter on both ports, uniform over [0, 2 us): the relay carries it into the tail sample by sample
     // (the emulated time loop applies each difference up to 4 us at once, a real ESC filters it).
@@ -2201,6 +2200,7 @@ TEST_F(DcRingTest, frmw_answer_without_the_reference_is_no_reference_reading)
     ProbeBus& bus = *probe;
     bus_ = std::move(probe);
     bus_->configureWaitLatency(0ns, 0ns);
+    slaves_[0]->setClockDrift(50.0);    // an exactly predicted reference reads as an echo: one sample coasted
     bus_->init();
     bus_->enableDC(1ms, 0ns, 0ns);
     net_->setLinkState(1, 2, false);
