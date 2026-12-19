@@ -586,7 +586,7 @@ namespace kickcat
         for (std::size_t i = 0; i < count; ++i)
         {
             auto const link = ring_topology.find(slaves[i].address);
-            if (link == ring_topology.end())
+            if ((link == ring_topology.end()) or link->second.ambiguous or (not slaves[i].hasReceiveTimes()))
             {
                 return;
             }

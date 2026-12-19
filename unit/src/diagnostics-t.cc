@@ -229,6 +229,17 @@ TEST(Diagnostics, get_topology_takes_slaves_without_receive_times_as_entered_on_
 
 namespace
 {
+    // A DC slave whose open ports latched distinct receive times; the values themselves are not checked.
+    void giveReceiveTimes(Slave& slave)
+    {
+        slave.esc.features = ESC::feature::DC_AVAILABLE;
+        slave.esc.ports = 0xFF;
+        for (uint8_t port = 0; port < 4; ++port)
+        {
+            slave.dc_received_time[port] = nanoseconds(100 * (port + 1));
+        }
+    }
+
     // {nominal side address, port, redundancy side address, port}, -1 for a cable from the master
     using CutSides = std::array<int, 4>;
 
@@ -275,7 +286,7 @@ namespace
             for (uint16_t i = 0; i < 9; ++i)
             {
                 slaves[i].address = i;
-                slaves[i].esc.features = ESC::feature::DC_AVAILABLE;
+                giveReceiveTimes(slaves[i]);
             }
             setOpenPorts(slaves[H], {0, 1});
             setOpenPorts(slaves[J1], {0, 1, 3});
@@ -320,6 +331,10 @@ TEST(Diagnostics, locate_ring_cut_on_a_plain_ring)
     }
     setOpenPorts(slaves[3], {0});
     auto topology = getTopology(slaves);
+    for (auto& slave : slaves)
+    {
+        giveReceiveTimes(slave);
+    }
 
     for (int cut = 0; cut <= 4; ++cut)
     {
@@ -359,19 +374,45 @@ TEST_F(RingWithJunctions, locate_ring_cut_moves_whole_branches)
 }
 
 // J1 and its branch have no DC: the DC FRMW counts the same on both sides of J1, so both cuts fit.
+// J1 and its branch add nothing to the counter: the cuts on both sides of J1 count the same, so both fit.
 TEST_F(RingWithJunctions, locate_ring_cut_returns_every_cut_a_counting_rule_cannot_tell_apart)
 {
-    for (uint16_t address : {J1, B1, B2})
+    auto skipJ1Branch = [&](Slave const& slave)
     {
-        slaves[address].esc.features = 0;
-    }
+        if ((slave.address == J1) or (slave.address == B1) or (slave.address == B2))
+        {
+            return uint16_t{0};
+        }
+        return uint16_t{1};
+    };
 
-    auto cuts = locate(1, 5, countDCSlaves);
+    auto cuts = locate(1, 5, skipJ1Branch);
     std::vector<CutSides> const expected{{H, 1, J1, 0}, {J1, 1, J2, 0}};
     EXPECT_EQ(expected, sides(cuts));
 
     cuts = locate(1, 8, countEverySlave);
     EXPECT_EQ(std::vector<CutSides>{expected[0]}, sides(cuts));
+}
+
+// A wrong wiring would name a cable that does not exist: only a topology every link of which is certain is used.
+TEST_F(RingWithJunctions, ring_cut_locator_refuses_an_uncertain_topology)
+{
+    auto usable = [&]()
+    {
+        return RingCutLocator(slaves, topology, SlavePort{H, 0}, SlavePort{T, 1}, countEverySlave).usable();
+    };
+    ASSERT_TRUE(usable());
+
+    topology[Y].ambiguous = true;
+    EXPECT_FALSE(usable());
+    topology[Y].ambiguous = false;
+
+    slaves[X].dc_received_time[1] = slaves[X].dc_received_time[0];     // never latched
+    EXPECT_FALSE(usable());
+    giveReceiveTimes(slaves[X]);
+
+    slaves[B1].esc.features = 0;                                        // 2 ports without DC: no receive times
+    EXPECT_FALSE(usable());
 }
 
 // Counts summing to less than the ring: something besides a single ring link is gone.

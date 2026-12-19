@@ -67,7 +67,8 @@ namespace kickcat
                        std::unordered_map<uint16_t, TopologyLink> const& ring_topology,
                        SlavePort head, SlavePort tail, WkcIncrement const& wkc_increment);
 
-        /// \return false when locate() finds nothing whatever the counts: the ends do not fit the topology
+        /// \return false when locate() finds nothing whatever the counts: a link of the topology is ambiguous, a slave
+        ///         has no receive times (a wiring guessed from the scan alone), or the ends do not fit the topology
         bool usable() const;
 
         /// \brief Allocation free.
