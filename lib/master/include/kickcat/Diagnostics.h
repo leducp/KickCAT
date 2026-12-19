@@ -3,6 +3,7 @@
 
 #include <functional>
 #include <optional>
+#include <utility>
 #include <unordered_map>
 #include <vector>
 
@@ -49,17 +50,42 @@ namespace kickcat
     /// each +1 (ESC datasheet sec. I table 7); an ESC without DC has no such register and does not count (sec. I 17.3).
     uint16_t countDCSlaves(Slave const& slave);
 
-    /// \brief On a broken ring each copy of a datagram is processed by the slaves on its side of the cut, exactly once
-    ///        each: its working counter is the sum of their increments.
-    /// \param ring_topology            getTopology() of the ring, opened at the tail or closed
-    /// \param head                     slave wired to the nominal NIC, and its port facing it
-    /// \param tail                     slave wired to the redundancy NIC, and its port facing it
-    /// \param reached_from_nominal     working counter of the copy sent on the nominal NIC
-    /// \param reached_from_redundancy  working counter of the copy sent on the redundancy NIC
-    /// \return every cut of the ring path consistent with these working counters, from the nominal NIC side to the
-    ///         redundancy one; several when slaves that do not count sit between the candidates. Empty when no single
-    ///         cut fits (a slave or a branch was lost, not only a ring link) or when the ends do not fit the topology.
-    ///         An intact ring matches the cut of the cable from the redundancy NIC: call only on a broken ring.
+    /// Locates the broken link of a redundancy ring from the working counters of the two copies of a datagram. On a
+    /// broken ring each copy is processed by the slaves on its side of the cut, exactly once each: its working counter
+    /// is the sum of their increments.
+    class RingCutLocator
+    {
+    public:
+        using Candidates = std::pair<std::vector<RingCut>::const_iterator, std::vector<RingCut>::const_iterator>;
+
+        RingCutLocator() = default;
+
+        /// \param ring_topology    getTopology() of the ring, opened at the tail or closed
+        /// \param head             slave wired to the nominal NIC, and its port facing it
+        /// \param tail             slave wired to the redundancy NIC, and its port facing it
+        RingCutLocator(std::vector<Slave> const& slaves,
+                       std::unordered_map<uint16_t, TopologyLink> const& ring_topology,
+                       SlavePort head, SlavePort tail, WkcIncrement const& wkc_increment);
+
+        /// \return false when locate() finds nothing whatever the counts: the ends do not fit the topology
+        bool usable() const;
+
+        /// \brief Allocation free.
+        /// \param reached_from_nominal     working counter of the copy sent on the nominal NIC
+        /// \param reached_from_redundancy  working counter of the copy sent on the redundancy NIC
+        /// \return every cut of the ring path consistent with these working counters, from the nominal NIC side to the
+        ///         redundancy one; several when slaves that do not count sit between the candidates. Empty when no
+        ///         single cut fits (a slave or a branch was lost, not only a ring link).
+        ///         An intact ring matches the cut of the cable from the redundancy NIC: call only on a broken ring.
+        Candidates locate(uint16_t reached_from_nominal, uint16_t reached_from_redundancy) const;
+
+    private:
+        std::vector<RingCut> cuts_;         // every cut of the ring path, from the nominal NIC side
+        std::vector<uint32_t> nominal_;     // working counter of the nominal copy for each cut, non-decreasing
+        uint32_t total_{0};
+    };
+
+    /// \brief RingCutLocator built and queried at once.
     std::vector<RingCut> locateRingCut(std::vector<Slave> const& slaves,
                                        std::unordered_map<uint16_t, TopologyLink> const& ring_topology,
                                        SlavePort head, SlavePort tail,

@@ -556,16 +556,13 @@ namespace kickcat
     }
 
 
-    std::vector<RingCut> locateRingCut(std::vector<Slave> const& slaves,
-                                       std::unordered_map<uint16_t, TopologyLink> const& ring_topology,
-                                       SlavePort head, SlavePort tail,
-                                       uint16_t reached_from_nominal, uint16_t reached_from_redundancy,
-                                       WkcIncrement const& wkc_increment)
+    RingCutLocator::RingCutLocator(std::vector<Slave> const& slaves,
+                                   std::unordered_map<uint16_t, TopologyLink> const& ring_topology,
+                                   SlavePort head, SlavePort tail, WkcIncrement const& wkc_increment)
     {
         constexpr std::size_t UNSET = static_cast<std::size_t>(-1);
         constexpr std::size_t WALKING = UNSET - 1;
 
-        std::vector<RingCut> cuts;
         std::size_t const count = slaves.size();
 
         std::unordered_map<uint16_t, std::size_t> index;
@@ -578,7 +575,7 @@ namespace kickcat
         auto const tail_it = index.find(tail.address);
         if ((head_it == index.end()) or (tail_it == index.end()))
         {
-            return cuts;
+            return;
         }
         std::size_t const head_index = head_it->second;
         std::size_t const tail_index = tail_it->second;
@@ -591,12 +588,12 @@ namespace kickcat
             auto const link = ring_topology.find(slaves[i].address);
             if (link == ring_topology.end())
             {
-                return cuts;
+                return;
             }
             auto const up = index.find(link->second.parent);
             if (up == index.end())
             {
-                return cuts;
+                return;
             }
             parent[i] = up->second;
             parent_port[i] = link->second.parent_port;
@@ -605,16 +602,16 @@ namespace kickcat
             bool const is_root = (parent[i] == i);
             if (is_root != (i == head_index))
             {
-                return cuts;
+                return;
             }
             if ((not is_root) and (parent[i] == tail_index) and (parent_port[i] == tail.port))
             {
-                return cuts;
+                return;
             }
         }
         if ((entry_port[head_index] != head.port) or (entry_port[tail_index] == tail.port))
         {
-            return cuts;
+            return;
         }
 
         // Ring path, collected from the tail; position[] then counts from the head.
@@ -625,7 +622,7 @@ namespace kickcat
         {
             if (position[node] != UNSET)
             {
-                return cuts;
+                return;
             }
             position[node] = ring.size();
             ring.push_back(node);
@@ -656,7 +653,7 @@ namespace kickcat
             }
             if (position[node] == WALKING)
             {
-                return cuts;
+                return;
             }
             for (std::size_t walked : branch)
             {
@@ -669,18 +666,18 @@ namespace kickcat
             total += increment;
         }
 
-        // Working counters wrap like the 16 bit field the ESCs increment.
+        // Counts beyond the 16 bit working counter wrap: they cannot tell the cuts apart.
+        if (total > UINT16_MAX)
+        {
+            return;
+        }
+
         uint32_t nominal = 0;
         for (std::size_t cut = 0; cut <= ring.size(); ++cut)
         {
             if (cut > 0)
             {
                 nominal += weight[cut - 1];
-            }
-            if ((static_cast<uint16_t>(nominal) != reached_from_nominal) or
-                (static_cast<uint16_t>(total - nominal) != reached_from_redundancy))
-            {
-                continue;
             }
 
             RingCut found;
@@ -697,8 +694,39 @@ namespace kickcat
             {
                 found.redundancy_side = SlavePort{slaves[ring[cut]].address, entry_port[ring[cut]]};
             }
-            cuts.push_back(found);
+            cuts_.push_back(found);
+            nominal_.push_back(nominal);
         }
-        return cuts;
+        total_ = total;
+    }
+
+
+    bool RingCutLocator::usable() const
+    {
+        return not cuts_.empty();
+    }
+
+
+    RingCutLocator::Candidates RingCutLocator::locate(uint16_t reached_from_nominal,
+                                                      uint16_t reached_from_redundancy) const
+    {
+        if (static_cast<uint16_t>(total_ - reached_from_nominal) != reached_from_redundancy)
+        {
+            return {cuts_.end(), cuts_.end()};
+        }
+        auto const [low, high] = std::equal_range(nominal_.begin(), nominal_.end(), uint32_t{reached_from_nominal});
+        return {cuts_.begin() + (low - nominal_.begin()), cuts_.begin() + (high - nominal_.begin())};
+    }
+
+
+    std::vector<RingCut> locateRingCut(std::vector<Slave> const& slaves,
+                                       std::unordered_map<uint16_t, TopologyLink> const& ring_topology,
+                                       SlavePort head, SlavePort tail,
+                                       uint16_t reached_from_nominal, uint16_t reached_from_redundancy,
+                                       WkcIncrement const& wkc_increment)
+    {
+        RingCutLocator const locator(slaves, ring_topology, head, tail, wkc_increment);
+        auto const [first, last] = locator.locate(reached_from_nominal, reached_from_redundancy);
+        return std::vector<RingCut>(first, last);
     }
 }
