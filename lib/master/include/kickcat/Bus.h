@@ -149,8 +149,10 @@ namespace kickcat
         ///          The payload is pre-filled with the reference time of the previous FRMW, carried forward by the
         ///          master clock: slaves cut from the reference clock by a ring break receive the redundancy copy
         ///          without the reference read and keep tracking the reference time from it.
-        ///          On a redundancy ring measured by enableDC(), a break or a heal rewrites the propagation delays of
-        ///          the slaves fed by the redundancy port, through datagrams appended to the following cycles.
+        ///          On a redundancy ring measured by enableDC(), the working counters of the two FRMW copies tell
+        ///          where the ring broke: the delays precomputed for that cut are written at once, then the receive
+        ///          times of the broken ring are measured and the delays corrected, all through datagrams appended to
+        ///          the following cycles. A heal writes the delays of the closed ring back.
         ///          Called cyclically during process data exchange, and repeatedly (15 000 times) during
         ///          static drift compensation at DC initialization.
         /// \param  error  Callback invoked when a datagram error occurs
@@ -313,14 +315,22 @@ namespace kickcat
         void applyMasterTime();
         void latchReceivedTimes(uint8_t latch_mode);
         void fetchReceivedTimesWithPortClosed(Slave& slave, uint8_t port, uint8_t latch_mode);
-        std::vector<DcPassTiming> timeReceivedTimes() const;
+        static std::vector<DcPassTiming> timeReceivedTimes(std::vector<Slave> const& slaves);
+        std::size_t referenceIndex() const;
+        nanoseconds delaysFromReference(std::vector<Slave> const& slaves, std::vector<DcPassTiming> const& timings,
+                                        std::size_t reference, std::vector<nanoseconds>& delays,
+                                        std::vector<bool>& timed) const;
         bool findRingPorts(std::size_t& head, uint8_t& head_port, std::size_t& tail, uint8_t& tail_port);
         void measureRing(std::size_t head, uint8_t head_port);
+
+        // Ring break handling, from sendDriftCompensation()
         void updateRingDelays();
-        void locateRingBreak(int& budget);
-        void applyRingBreak();
+        void watchRing();
+        std::vector<std::size_t> ringCutCandidates(uint16_t from_nominal, uint16_t from_redundancy) const;
+        void applyRingCut(std::size_t cut);
+        void remeasureRing(int& budget);
+        void applyRingMeasurement();
         void writeRingDelays(int& budget);
-        void shiftRelayedDelays(std::vector<nanoseconds>& delays, std::vector<bool> const& relayed);
 
         std::shared_ptr<AbstractLink> link_;
         std::vector<Slave> slaves_;
@@ -380,6 +390,7 @@ namespace kickcat
         uint64_t dc_prefill_sent_{0};          // payload and stamp of the FRMW in flight
         nanoseconds dc_prefill_stamp_{0};
         nanoseconds dc_prefill_shift_{0};      // taken off the relayed time so that no delay is negative
+        nanoseconds dc_prefill_shift_target_{0};  // applied once the delays it goes with are acknowledged
 
         std::vector<DcPassTiming> dc_forward_;  // last measurement from the nominal port
         std::vector<DcPassTiming> dc_reverse_;  // ring opened at the head, from the redundancy port; empty without a ring
@@ -387,19 +398,39 @@ namespace kickcat
         bool dc_port_left_closed_{false};       // a measurement could not reopen its port: DL control to write back
         uint16_t dc_left_closed_address_{0};
         uint16_t dc_left_closed_control_{0};
-        enum class RingProbe : uint8_t
+
+        // Working counters of the two copies of the cyclic FRMW: slaves reached from each master port.
+        struct RingSplit
         {
-            PENDING,
-            ANSWERED,
-            UNREACHABLE,
+            uint16_t from_nominal{0};
+            uint16_t from_redundancy{0};
+            bool operator==(RingSplit const& other) const
+            {
+                return (from_nominal == other.from_nominal) and (from_redundancy == other.from_redundancy);
+            }
+            bool operator!=(RingSplit const& other) const { return not (*this == other); }
         };
-        std::vector<RingProbe> dc_ring_probe_;        // DL status read per slave to locate a break
-        std::vector<DLStatus> dc_ring_status_;
-        std::vector<uint8_t> dc_ring_attempts_;       // probes back without an answer from the slave, or lost
+        RingSplit dc_ring_split_;                     // last FRMW answer
+        bool dc_ring_split_fresh_{false};
+        RingSplit dc_ring_split_previous_;            // the one before, to confirm a split that does not add up
+        RingSplit dc_ring_split_applied_;
+        uint16_t dc_ring_count_{0};                   // FRMW working counter on the closed ring
         bool dc_ring_open_{false};                    // the delay targets describe the broken ring
-        bool dc_ring_locating_{false};
-        std::pair<int32_t, uint16_t> dc_ring_split_{-1, 0};          // FRMW wkc: copy sent on the nominal port, total
-        std::pair<int32_t, uint16_t> dc_ring_split_located_{-1, 0};
+
+        enum class RingMeasure : uint8_t
+        {
+            IDLE,
+            LATCH_MODE,
+            LATCH,
+            READ,
+        };
+        RingMeasure dc_measure_phase_{RingMeasure::IDLE};
+        std::vector<bool> dc_measure_tail_;           // slaves fed by the redundancy port, empty when the cut is unknown
+        std::size_t dc_measure_cursor_{0};
+        std::vector<Slave> dc_measure_;               // DL status and receive times of the broken ring
+        std::vector<uint8_t> dc_measure_reads_;       // per slave: answered reads (bit 0: DL status, bit 1: times)
+        std::vector<uint8_t> dc_measure_attempts_;
+
         std::vector<nanoseconds> dc_delay_target_;    // per slave system time delay the register shall hold
         std::vector<nanoseconds> dc_delay_written_;   // per slave system time delay the slave acknowledged
         std::vector<uint8_t> dc_delay_acks_;
