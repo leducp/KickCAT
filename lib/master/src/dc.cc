@@ -147,8 +147,19 @@ namespace kickcat
             fetchReceivedTimes();
         }
         computePropagationDelay(now);
+        dc_ring_locator_ = RingCutLocator();
         if (ring)
         {
+            // From the bus tree of the ring opened at its tail, and the ends this measurement closed.
+            std::unordered_map<uint16_t, TopologyLink> topology;
+            for (std::size_t i = 0; i < slaves_.size(); ++i)
+            {
+                DcPassTiming const& timing = dc_forward_[i];
+                topology[slaves_[i].address] = TopologyLink{slaves_[timing.parent].address, timing.parent_port,
+                                                            timing.entry, timing.ambiguous};
+            }
+            dc_ring_locator_ = RingCutLocator(slaves_, topology, SlavePort{slaves_[head].address, head_port},
+                                              SlavePort{slaves_[tail].address, tail_port}, countDCSlaves);
             fetchDL(); // the delays were computed on the opened ring, the bus runs on the closed one
         }
         dc_delay_target_.clear();
@@ -979,16 +990,17 @@ namespace kickcat
         dc_ring_open_ = true;
         dc_ring_split_applied_ = split;
         dc_measure_tail_.clear();
-        if (adds_up)
+        if (adds_up and dc_ring_locator_.usable())
         {
-            std::vector<std::size_t> const cuts = ringCutCandidates(split.from_nominal, split.from_redundancy);
-            if (cuts.size() == 1)
+            auto const [first, last] = dc_ring_locator_.locate(split.from_nominal, split.from_redundancy);
+            if (std::distance(first, last) == 1)
             {
-                applyRingCut(cuts[0]);
+                applyRingCut(ringCutIndex(*first));
             }
             else
             {
-                dc_info("Redundancy ring break: %zu cuts fit the working counters, waiting for the measurement\n", cuts.size());
+                dc_info("Redundancy ring break: %td cuts fit the working counters, waiting for the measurement\n",
+                        std::distance(first, last));
             }
         }
         dc_measure_phase_ = RingMeasure::LATCH_MODE;
@@ -996,92 +1008,27 @@ namespace kickcat
     }
 
 
-    std::vector<std::size_t> Bus::ringCutCandidates(uint16_t from_nominal, uint16_t from_redundancy) const
+    std::size_t Bus::ringCutIndex(RingCut const& cut) const
     {
+        // As the first slave fed by the redundancy port: the head when the nominal cable is cut, n for the cable of the
+        // redundancy port.
         std::size_t const n = slaves_.size();
-
-        // Slaves that count in the FRMW working counter: all of them, or only those with the register (DC).
-        std::size_t dc_slaves = 0;
-        for (auto const& slave : slaves_)
+        if (not cut.redundancy_side)
         {
-            if (slave.isDCSupport())
-            {
-                ++dc_slaves;
-            }
+            return n;
         }
-        bool const all_count = (dc_ring_count_ == n);
-        if ((not all_count) and (dc_ring_count_ != dc_slaves))
-        {
-            return {};
-        }
-
-        // Ring path, from the head (root of the measurement from the nominal port) to the slave closing the ring
-        // (root of the measurement from the redundancy port); a cut before path[c] leaves the subtree of path[c]
-        // to the redundancy port, c == size being the cable of the redundancy port.
-        std::size_t tail_slave = 0;
         for (std::size_t i = 0; i < n; ++i)
         {
-            if (dc_reverse_[i].parent == i)
+            if (cut.nominal_side and (slaves_[i].address == cut.redundancy_side->address))
             {
-                tail_slave = i;
+                return i;
+            }
+            if ((not cut.nominal_side) and (dc_forward_[i].parent == i))
+            {
+                return i;
             }
         }
-        std::vector<std::size_t> path{tail_slave};
-        while (dc_forward_[path.back()].parent != path.back())
-        {
-            path.push_back(dc_forward_[path.back()].parent);
-        }
-        std::reverse(path.begin(), path.end());
-
-        std::vector<std::size_t> cuts;
-        for (std::size_t c = 0; c <= path.size(); ++c)
-        {
-            uint16_t head = 0;
-            uint16_t tail = 0;
-            for (std::size_t i = 0; i < n; ++i)
-            {
-                if ((not all_count) and (not slaves_[i].isDCSupport()))
-                {
-                    continue;
-                }
-                bool behind = false;
-                if (c < path.size())
-                {
-                    std::size_t j = i;
-                    while ((j != path[c]) and (dc_forward_[j].parent != j))
-                    {
-                        j = dc_forward_[j].parent;
-                    }
-                    behind = (j == path[c]);
-                }
-                if (behind)
-                {
-                    ++tail;
-                }
-                else
-                {
-                    ++head;
-                }
-            }
-            if ((head == from_nominal) and (tail == from_redundancy))
-            {
-                cuts.push_back(c);
-            }
-        }
-
-        // Back to slave indices: the first slave fed by the redundancy port, n for the cable of the redundancy port.
-        for (auto& cut : cuts)
-        {
-            if (cut < path.size())
-            {
-                cut = path[cut];
-            }
-            else
-            {
-                cut = n;
-            }
-        }
-        return cuts;
+        return n;
     }
 
 

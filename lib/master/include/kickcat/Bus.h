@@ -7,6 +7,7 @@
 #include "kickcat/Error.h"
 #include "kickcat/Frame.h"
 #include "AbstractLink.h"
+#include "Diagnostics.h"
 #include "Slave.h"
 
 namespace kickcat
@@ -326,7 +327,7 @@ namespace kickcat
         // Ring break handling, from sendDriftCompensation()
         void updateRingDelays();
         void watchRing();
-        std::vector<std::size_t> ringCutCandidates(uint16_t from_nominal, uint16_t from_redundancy) const;
+        std::size_t ringCutIndex(RingCut const& cut) const;
         void applyRingCut(std::size_t cut);
         void remeasureRing(int& budget);
         void applyRingMeasurement();
@@ -415,6 +416,7 @@ namespace kickcat
         RingSplit dc_ring_split_previous_;            // the one before, to confirm a split that does not add up
         RingSplit dc_ring_split_applied_;
         uint16_t dc_ring_count_{0};                   // FRMW working counter on the closed ring
+        RingCutLocator dc_ring_locator_;
         bool dc_ring_open_{false};                    // the delay targets describe the broken ring
 
         enum class RingMeasure : uint8_t
