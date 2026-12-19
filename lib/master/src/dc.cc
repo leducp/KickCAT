@@ -949,7 +949,6 @@ namespace kickcat
                     dc_delay_target_[i] = slaves_[i].delay;
                 }
                 dc_prefill_shift_target_ = 0ns;
-                dc_prefill_shift_ = 0ns;
                 dc_delay_attempts_.assign(slaves_.size(), 0);
                 dc_delays_pending_ = true;
             }
@@ -1184,7 +1183,6 @@ namespace kickcat
             }
         }
         dc_prefill_shift_target_ = shiftRelayedDelays(delays, relayed);
-        dc_prefill_shift_ = dc_prefill_shift_target_;
         dc_delay_target_ = delays;
         dc_measure_tail_ = tail;
         dc_delay_attempts_.assign(n, 0);
@@ -1360,7 +1358,6 @@ namespace kickcat
         std::vector<nanoseconds> delays;
         std::vector<bool> timed;
         dc_prefill_shift_target_ = delaysFromReference(measured, timings, reference, delays, timed);
-        dc_prefill_shift_ = dc_prefill_shift_target_;
         for (std::size_t m = 0; m < measured.size(); ++m)
         {
             if (timed[m])
@@ -1378,6 +1375,8 @@ namespace kickcat
     {
         if (not dc_delays_pending_)
         {
+            // The relayed time moves with the delays of the slaves reading it, once they hold them.
+            dc_prefill_shift_ = dc_prefill_shift_target_;
             return;
         }
 

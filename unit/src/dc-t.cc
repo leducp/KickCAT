@@ -225,6 +225,7 @@ namespace
     public:
         using Bus::Bus;
         bool referenceCaptured() const { return last_ref_time_valid_; }
+        nanoseconds prefillShift() const { return dc_prefill_shift_; }
     };
 
 
@@ -2432,4 +2433,38 @@ TEST_F(DcRingTest, enable_dc_survives_a_port_left_closed_on_a_slave_now_gone)
     bus_->init();
     ASSERT_EQ(4u, bus_->slaves().size());
     EXPECT_NO_THROW(bus_->enableDC(1ms, 0ns, 0ns));
+}
+
+
+TEST_F(DcRingTest, relayed_time_moves_once_the_delays_are_acknowledged)
+{
+    // Same bus as tail_delays_stay_positive: D's delay is raised by 600 ns, the relayed time taken 600 ns earlier.
+    createRing(5);
+    disableDC(0);
+    disableDC(1);
+    net_->connect(0, 3, 1, 0);
+    net_->connect(0, 1, 2, 0);
+    net_->connect(2, 1, 3, 0);
+    net_->connect(3, 1, 4, 0);
+    net_->setInjection(0, 0);
+    auto redundancy = std::make_shared<ReplyDropSocket>(socket_redundancy_);
+    link_ = std::make_shared<Link>(socket_nominal_, redundancy, [](){});
+    auto probe = std::make_unique<ProbeBus>(link_);
+    ProbeBus& bus = *probe;
+    bus_ = std::move(probe);
+    bus_->configureWaitLatency(0ns, 0ns);
+    bus_->init();
+    bus_->enableDC(1ms, 0ns, 0ns);
+
+    redundancy->target_command = Command::FPWR;
+    redundancy->target_offset = reg::DC_SYSTEM_TIME_DELAY;
+    redundancy->drop_remaining = -1;
+    net_->setLinkState(3, 4, false);
+    runCycles(7);
+    EXPECT_EQ(0, delayRegister(4));         // written...
+    EXPECT_EQ(0ns, bus.prefillShift());     // ...but not acknowledged
+
+    redundancy->drop_remaining = 0;
+    runCycles(3);
+    EXPECT_EQ(600ns, bus.prefillShift());
 }
