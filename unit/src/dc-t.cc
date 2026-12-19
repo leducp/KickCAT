@@ -422,7 +422,7 @@ namespace
             return wkc;
         }
 
-        // Every slave is counted by exactly one copy, and the true cut is among the candidates: the only one when
+        // Every counted slave is counted by exactly one copy, and the true cut is among the candidates: the only one when
         // `unique`.
         void expectEveryCutLocated(bool unique)
         {
@@ -448,7 +448,13 @@ namespace
                                                      probe.command, probe.address, probe.size);
                     uint16_t const redundancy = copyWkc(*socket_redundancy_, SECONDARY_IF_MAC,
                                                         probe.command, probe.address, probe.size);
-                    EXPECT_EQ(escs_.size(), static_cast<size_t>(nominal + redundancy)) << "cut " << cut << " " << toString(probe.command);
+                    uint32_t counted = 0;
+                    for (auto const& slave : bus_->slaves())
+                    {
+                        counted += probe.increment(slave);
+                    }
+                    EXPECT_EQ(counted, static_cast<uint32_t>(nominal + redundancy))
+                        << "cut " << cut << " " << toString(probe.command);
 
                     auto cuts = locateRingCut(bus_->slaves(), topology_,
                                               SlavePort{addressOf(ring_.front().node), ring_.front().entry},
@@ -1139,10 +1145,17 @@ TEST_F(DcRingCutTest, locate_every_cut_of_a_plain_ring)
 
 
 // H.p1 -> J1.p0, J1.p3 -> B1 -> B2, J1.p1 -> J2.p0, J2.p3 -> L, J2.p1 -> X.p1 (X reversed), X.p0 -> Y, J2.p2 -> T.p0,
-// T.p1 -> redundancy NIC. A cut moves whole branches to one side.
+// T.p1 -> redundancy NIC. A cut moves whole branches to one side. The junctions have no DC: the FRMW skips them.
 TEST_F(DcRingCutTest, locate_every_cut_of_a_ring_with_junctions)
 {
     build(9);   // nodes: 0 H, 1 J1, 2 B1, 3 B2, 4 J2, 5 L, 6 Y, 7 X, 8 T
+    for (size_t junction : {1, 4})
+    {
+        uint16_t features = 0;
+        escs_[junction]->read(reg::ESC_FEATURES, &features, sizeof(features));
+        features = static_cast<uint16_t>(features & ~ESC::feature::DC_AVAILABLE);
+        escs_[junction]->write(reg::ESC_FEATURES, &features, sizeof(features));
+    }
     net_->connect(0, 1, 1, 0);
     net_->connect(1, 3, 2, 0);
     net_->connect(2, 1, 3, 0);
