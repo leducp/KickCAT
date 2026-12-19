@@ -3,6 +3,7 @@
 #include <gtest/gtest.h>
 #include <array>
 #include <cstring>
+#include <tuple>
 
 using namespace kickcat;
 
@@ -404,4 +405,20 @@ TEST_F(RingWithJunctions, locate_ring_cut_needs_ends_that_fit_the_topology)
     topology[T] = TopologyLink{J2, 2, 0, false};
     topology.erase(L);
     EXPECT_TRUE(locateFrom(SlavePort{H, 0}, SlavePort{T, 1}).empty());
+}
+
+// Built once from the measured topology, then queried on each break without allocating.
+TEST_F(RingWithJunctions, ring_cut_locator_is_built_once_and_queried_on_each_break)
+{
+    RingCutLocator const locator(slaves, topology, SlavePort{H, 0}, SlavePort{T, 1}, countEverySlave);
+    ASSERT_TRUE(locator.usable());
+
+    auto [first, last] = locator.locate(4, 5);
+    EXPECT_EQ(std::vector<CutSides>{CutSides({J1, 1, J2, 0})}, sides(std::vector<RingCut>(first, last)));
+
+    std::tie(first, last) = locator.locate(4, 4);
+    EXPECT_EQ(first, last);
+
+    EXPECT_FALSE(RingCutLocator{}.usable());
+    EXPECT_FALSE(RingCutLocator(slaves, topology, SlavePort{J1, 0}, SlavePort{T, 1}, countEverySlave).usable());
 }
