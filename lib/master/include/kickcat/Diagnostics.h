@@ -1,7 +1,10 @@
 #ifndef KICKCAT_DIAGNOSTICS_H
 #define KICKCAT_DIAGNOSTICS_H
 
+#include <functional>
+#include <optional>
 #include <unordered_map>
+#include <vector>
 
 #include "kickcat/Link.h"
 #include "kickcat/Slave.h"
@@ -22,6 +25,46 @@ namespace kickcat
     ///        To be called after bus.getDLStatus() and, for the receive times, bus.fetchReceivedTimes().
     /// \return [slave address, link to its parent]
     std::unordered_map<uint16_t, TopologyLink> getTopology(std::vector<Slave> const& slaves);
+
+    struct SlavePort
+    {
+        uint16_t address;
+        uint8_t  port;
+    };
+
+    /// A broken link of the redundancy ring, as the slave on each side of it and its port facing the break
+    struct RingCut
+    {
+        std::optional<SlavePort> nominal_side;     // none when the cable from the nominal NIC is cut
+        std::optional<SlavePort> redundancy_side;  // none when the cable from the redundancy NIC is cut
+    };
+
+    /// Working counter increment of a slave processing a given datagram
+    using WkcIncrement = std::function<uint16_t(Slave const&)>;
+
+    /// +1 on every slave: e.g. a BRD of an ESC register
+    uint16_t countEverySlave(Slave const& slave);
+
+    /// +1 on the slaves with a DC unit: a FRMW of the DC system time (0x0910). The reference reads, the others write,
+    /// each +1 (ESC datasheet sec. I table 7); an ESC without DC has no such register and does not count (sec. I 17.3).
+    uint16_t countDCSlaves(Slave const& slave);
+
+    /// \brief On a broken ring each copy of a datagram is processed by the slaves on its side of the cut, exactly once
+    ///        each: its working counter is the sum of their increments.
+    /// \param ring_topology            getTopology() of the ring, opened at the tail or closed
+    /// \param head                     slave wired to the nominal NIC, and its port facing it
+    /// \param tail                     slave wired to the redundancy NIC, and its port facing it
+    /// \param reached_from_nominal     working counter of the copy sent on the nominal NIC
+    /// \param reached_from_redundancy  working counter of the copy sent on the redundancy NIC
+    /// \return every cut of the ring path consistent with these working counters, from the nominal NIC side to the
+    ///         redundancy one; several when slaves that do not count sit between the candidates. Empty when no single
+    ///         cut fits (a slave or a branch was lost, not only a ring link) or when the ends do not fit the topology.
+    ///         An intact ring matches the cut of the cable from the redundancy NIC: call only on a broken ring.
+    std::vector<RingCut> locateRingCut(std::vector<Slave> const& slaves,
+                                       std::unordered_map<uint16_t, TopologyLink> const& ring_topology,
+                                       SlavePort head, SlavePort tail,
+                                       uint16_t reached_from_nominal, uint16_t reached_from_redundancy,
+                                       WkcIncrement const& wkc_increment);
 
     template<typename T>
     void read_address(Slave& slave, uint16_t address, T& value, std::shared_ptr<Link> link)
