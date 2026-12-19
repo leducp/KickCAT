@@ -131,6 +131,7 @@ namespace kickcat
             }
 
             std::optional<std::vector<Attachment>> solution;
+            std::optional<std::pair<std::size_t, uint8_t>> ring_closure;  // slave and port of the chosen wiring wired back to the master
             std::vector<bool> ambiguous;
             bool truncated{false};
 
@@ -348,9 +349,16 @@ namespace kickcat
                 return options;
             }
 
-            std::optional<std::vector<Attachment>> finish(State state) const
+            struct Wiring
+            {
+                std::vector<Attachment> links;
+                std::optional<std::pair<std::size_t, uint8_t>> ring_closure;
+            };
+
+            std::optional<Wiring> finish(State state) const
             {
                 bool ring_closed = false;
+                std::optional<std::pair<std::size_t, uint8_t>> closure;
                 while (true)
                 {
                     auto pending = topmostPending(state.stack);
@@ -370,6 +378,8 @@ namespace kickcat
                     else if ((above + 1 == needed) and (not ring_closed))
                     {
                         // Last branch wired back to the redundancy port of the master: closed ring.
+                        Item const& closing = state.stack[*pending];
+                        closure = std::make_pair(closing.slave, closing.shape.post[needed - 1]);
                         if (not reduce(state, *pending, above))
                         {
                             return std::nullopt;
@@ -397,15 +407,17 @@ namespace kickcat
                     state.links[root.slave].parent = root.slave;
                     state.links[root.slave].parent_port = 0;
                 }
-                return std::move(state.links);
+                return Wiring{std::move(state.links), closure};
             }
 
             // The first wiring found is kept; every other one flags the slaves it places differently.
-            void record(std::vector<Attachment> links)
+            void record(Wiring wiring)
             {
+                std::vector<Attachment> const& links = wiring.links;
                 if (not solution)
                 {
-                    solution = std::move(links);
+                    solution = std::move(wiring.links);
+                    ring_closure = wiring.ring_closure;
                     return;
                 }
                 for (std::size_t i = 0; i < slaves_.size(); ++i)
@@ -432,10 +444,10 @@ namespace kickcat
 
                     if (next == slaves_.size())
                     {
-                        std::optional<std::vector<Attachment>> links = finish(std::move(state));
-                        if (links)
+                        std::optional<Wiring> wiring = finish(std::move(state));
+                        if (wiring)
                         {
-                            record(std::move(*links));
+                            record(std::move(*wiring));
                         }
                         return;
                     }
@@ -476,6 +488,7 @@ namespace kickcat
         // unless no wiring fits. Receive times that fit no wiring cannot be trusted (e.g. a closed ring: the frame
         // never returns through the port wired to the master): then rebuild from the scan and the port states only.
         std::optional<TopologySearch> attempt;
+        bool timed = false;
         for (bool use_receive_times : {true, false})
         {
             for (bool port0_upstream : {true, false})
@@ -486,6 +499,7 @@ namespace kickcat
                 }
                 attempt.emplace(slaves, use_receive_times, port0_upstream);
                 attempt->run();
+                timed = use_receive_times;
             }
         }
         TopologySearch const& search = *attempt;
@@ -506,6 +520,19 @@ namespace kickcat
             link.parent_port = chosen[i].parent_port;
             link.entry_port = chosen[i].entry;
             link.ambiguous = search.ambiguous[i] or search.truncated;
+
+            // Receive times were set aside: a slave they place on another entry port is not proven. On a closed
+            // ring the port wired back to the master latches the other copy, so it is no evidence.
+            if ((not timed) and slaves[i].hasReceiveTimes())
+            {
+                uint8_t const earliest = slaves[i].earliestPort();
+                bool const closure_port = search.ring_closure and (search.ring_closure->first == i)
+                                          and (search.ring_closure->second == earliest);
+                if ((earliest != link.entry_port) and (not closure_port))
+                {
+                    link.ambiguous = true;
+                }
+            }
             topology[slaves[i].address] = link;
         }
         return topology;

@@ -1097,3 +1097,45 @@ TEST_F(DcBusTest, propagation_delay_behind_a_root_junction_without_dc)
     expectDelaysMatchLatches();
 }
 
+
+
+// Closed ring with a reversed slave on a branch: J.p3 -> X.p1 (X reversed), X.p0 -> L, J.p1 -> T, T.p1 -> redundancy
+// NIC. The port wired back to the master latches the other copy, so the receive times are set aside: X must then be
+// either placed right or flagged, never silently wrong.
+TEST(DcTopologyTest, closed_ring_never_hides_a_reversed_slave)
+{
+    resetMockClock();
+    auto escs = makeSlaves(4);     // nodes: 0 J, 1 X, 2 L, 3 T
+    for (auto& esc : escs)
+    {
+        esc->loadEeprom(minimalEeprom());
+        esc->setForwardingDelay(100ns);
+    }
+    EmulatedNetwork net(pointers(escs));
+    net.connect(0, 3, 1, 1);
+    net.connect(1, 0, 2, 0);
+    net.connect(0, 1, 3, 0);
+    net.setInjection(0, 0);
+    net.setRedundancyInjection(3, 1);
+
+    auto nominal = std::make_shared<PhysicalSocket>(net, NIC::NOMINAL);
+    auto redundancy = std::make_shared<PhysicalSocket>(net, NIC::REDUNDANCY);
+    nominal->setPeer(redundancy.get());
+    redundancy->setPeer(nominal.get());
+    auto link = std::make_shared<Link>(nominal, redundancy, [](){});
+    Bus bus(link);
+    bus.configureWaitLatency(0ns, 0ns);
+    bus.init();
+    bus.fetchReceivedTimes();
+
+    std::vector<uint16_t> address(4);
+    for (size_t node = 0; node < 4; ++node)
+    {
+        escs[node]->read(reg::STATION_ADDR, &address[node], sizeof(uint16_t));
+    }
+
+    auto topology = getTopology(bus.slaves());
+    TopologyLink const& x = topology.at(address[1]);
+    bool const placed_right = (x.parent == address[0]) and (x.parent_port == 3) and (x.entry_port == 1);
+    EXPECT_TRUE(placed_right or x.ambiguous);
+}
