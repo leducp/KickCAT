@@ -2322,3 +2322,32 @@ TEST_F(DcRingTest, break_moving_without_closing_the_ring_is_located_again)
     runCycles(5);
     expectDelaysMatchRing({4});
 }
+
+
+TEST_F(DcRingTest, enable_dc_survives_a_port_left_closed_on_a_slave_now_gone)
+{
+    createRing(5);
+    auto nominal = std::make_shared<DropFilterSocket>(socket_nominal_);
+    auto redundancy = std::make_shared<DropFilterSocket>(socket_redundancy_);
+    relink(nominal, redundancy);
+    bus_->init();
+    for (auto filter : {nominal, redundancy})
+    {
+        filter->target_command = Command::FPWR;
+        filter->target_offset = reg::ESC_DL_CONTROL;
+        filter->skip_remaining = 3;
+        filter->drop_remaining = -1;
+    }
+    EXPECT_THROW(bus_->enableDC(1ms, 0ns, 0ns), Error);
+
+    // The slave whose port stayed closed is gone when the bus is brought up again.
+    for (auto filter : {nominal, redundancy})
+    {
+        filter->drop_remaining = 0;
+    }
+    net_->setLinkState(3, 4, false);
+    net_->setMasterLinkState(true, false);
+    bus_->init();
+    ASSERT_EQ(4u, bus_->slaves().size());
+    EXPECT_NO_THROW(bus_->enableDC(1ms, 0ns, 0ns));
+}

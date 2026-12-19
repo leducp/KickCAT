@@ -66,11 +66,18 @@ namespace kickcat
         // A previous measurement that could not reopen its port left the ring looking broken.
         if (dc_port_left_closed_)
         {
-            writeRegister(*link_, dc_left_closed_address_, reg::ESC_DL_CONTROL, dc_left_closed_control_);
             dc_port_left_closed_ = false;
-            uint16_t status = 0;
-            readRegister(*link_, dc_left_closed_address_, reg::ESC_DL_STATUS, status);
-            fetchDL();
+            try
+            {
+                writeRegister(*link_, dc_left_closed_address_, reg::ESC_DL_CONTROL, dc_left_closed_control_);
+                uint16_t status = 0;
+                readRegister(*link_, dc_left_closed_address_, reg::ESC_DL_STATUS, status);
+                fetchDL();
+            }
+            catch (ErrorDatagram const&)
+            {
+                dc_error("Slave %d: port left closed by a DC measurement could not be reopened\n", dc_left_closed_address_);
+            }
         }
 
         std::size_t head = 0;
