@@ -1,6 +1,7 @@
 #include "Diagnostics.h"
 #include "Error.h"
 
+#include <algorithm>
 #include <array>
 #include <optional>
 #include <utility>
@@ -536,5 +537,168 @@ namespace kickcat
             topology[slaves[i].address] = link;
         }
         return topology;
+    }
+
+
+    uint16_t countEverySlave(Slave const&)
+    {
+        return 1;
+    }
+
+
+    uint16_t countDCSlaves(Slave const& slave)
+    {
+        if (slave.isDCSupport())
+        {
+            return 1;
+        }
+        return 0;
+    }
+
+
+    std::vector<RingCut> locateRingCut(std::vector<Slave> const& slaves,
+                                       std::unordered_map<uint16_t, TopologyLink> const& ring_topology,
+                                       SlavePort head, SlavePort tail,
+                                       uint16_t reached_from_nominal, uint16_t reached_from_redundancy,
+                                       WkcIncrement const& wkc_increment)
+    {
+        constexpr std::size_t UNSET = static_cast<std::size_t>(-1);
+        constexpr std::size_t WALKING = UNSET - 1;
+
+        std::vector<RingCut> cuts;
+        std::size_t const count = slaves.size();
+
+        std::unordered_map<uint16_t, std::size_t> index;
+        index.reserve(count);
+        for (std::size_t i = 0; i < count; ++i)
+        {
+            index[slaves[i].address] = i;
+        }
+        auto const head_it = index.find(head.address);
+        auto const tail_it = index.find(tail.address);
+        if ((head_it == index.end()) or (tail_it == index.end()))
+        {
+            return cuts;
+        }
+        std::size_t const head_index = head_it->second;
+        std::size_t const tail_index = tail_it->second;
+
+        std::vector<std::size_t> parent(count);
+        std::vector<uint8_t> parent_port(count);
+        std::vector<uint8_t> entry_port(count);
+        for (std::size_t i = 0; i < count; ++i)
+        {
+            auto const link = ring_topology.find(slaves[i].address);
+            if (link == ring_topology.end())
+            {
+                return cuts;
+            }
+            auto const up = index.find(link->second.parent);
+            if (up == index.end())
+            {
+                return cuts;
+            }
+            parent[i] = up->second;
+            parent_port[i] = link->second.parent_port;
+            entry_port[i] = link->second.entry_port;
+
+            bool const is_root = (parent[i] == i);
+            if (is_root != (i == head_index))
+            {
+                return cuts;
+            }
+            if ((not is_root) and (parent[i] == tail_index) and (parent_port[i] == tail.port))
+            {
+                return cuts;
+            }
+        }
+        if ((entry_port[head_index] != head.port) or (entry_port[tail_index] == tail.port))
+        {
+            return cuts;
+        }
+
+        // Ring path, collected from the tail; position[] then counts from the head.
+        std::vector<std::size_t> ring;
+        std::vector<std::size_t> position(count, UNSET);
+        std::size_t node = tail_index;
+        while (true)
+        {
+            if (position[node] != UNSET)
+            {
+                return cuts;
+            }
+            position[node] = ring.size();
+            ring.push_back(node);
+            if (node == head_index)
+            {
+                break;
+            }
+            node = parent[node];
+        }
+        std::reverse(ring.begin(), ring.end());
+        for (std::size_t k = 0; k < ring.size(); ++k)
+        {
+            position[ring[k]] = k;
+        }
+
+        // A cut of the ring path takes every branch of the ring slaves behind it to the redundancy side.
+        std::vector<uint32_t> weight(ring.size(), 0);
+        std::vector<std::size_t> branch;
+        uint32_t total = 0;
+        for (std::size_t i = 0; i < count; ++i)
+        {
+            node = i;
+            while (position[node] == UNSET)
+            {
+                position[node] = WALKING;
+                branch.push_back(node);
+                node = parent[node];
+            }
+            if (position[node] == WALKING)
+            {
+                return cuts;
+            }
+            for (std::size_t walked : branch)
+            {
+                position[walked] = position[node];
+            }
+            branch.clear();
+
+            uint16_t const increment = wkc_increment(slaves[i]);
+            weight[position[i]] += increment;
+            total += increment;
+        }
+
+        // Working counters wrap like the 16 bit field the ESCs increment.
+        uint32_t nominal = 0;
+        for (std::size_t cut = 0; cut <= ring.size(); ++cut)
+        {
+            if (cut > 0)
+            {
+                nominal += weight[cut - 1];
+            }
+            if ((static_cast<uint16_t>(nominal) != reached_from_nominal) or
+                (static_cast<uint16_t>(total - nominal) != reached_from_redundancy))
+            {
+                continue;
+            }
+
+            RingCut found;
+            if (cut > 0)
+            {
+                uint8_t port = tail.port;
+                if (cut < ring.size())
+                {
+                    port = parent_port[ring[cut]];
+                }
+                found.nominal_side = SlavePort{slaves[ring[cut - 1]].address, port};
+            }
+            if (cut < ring.size())
+            {
+                found.redundancy_side = SlavePort{slaves[ring[cut]].address, entry_port[ring[cut]]};
+            }
+            cuts.push_back(found);
+        }
+        return cuts;
     }
 }
