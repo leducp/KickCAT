@@ -1144,6 +1144,18 @@ TEST_F(DcRingCutTest, locate_every_cut_of_a_plain_ring)
 }
 
 
+// The ring goes back to the redundancy NIC through port 3 of the tail: that port exists on the ESC.
+TEST_F(DcRingCutTest, locate_every_cut_of_a_ring_closing_on_port_3)
+{
+    build(4);
+    net_->connect(0, 1, 1, 0);
+    net_->connect(1, 1, 2, 0);
+    net_->connect(2, 1, 3, 0);
+    start({{0, 0, 1}, {1, 0, 1}, {2, 0, 1}, {3, 0, 3}});
+    expectEveryCutLocated(true);
+}
+
+
 // H.p1 -> J1.p0, J1.p3 -> B1 -> B2, J1.p1 -> J2.p0, J2.p3 -> L, J2.p1 -> X.p1 (X reversed), X.p0 -> Y, J2.p2 -> T.p0,
 // T.p1 -> redundancy NIC. A cut moves whole branches to one side. The junctions have no DC: the FRMW skips them.
 TEST_F(DcRingCutTest, locate_every_cut_of_a_ring_with_junctions)
