@@ -47,10 +47,7 @@ namespace kickcat
         // Master time is sampled before sending the latch frame: the offsets are computed
         // against the latched receive times, sampling after the round trip would inflate
         // every offset by one full round trip.
-        uint8_t dummy = 0;
         nanoseconds now = since_ecat_epoch();
-        broadcastWrite(reg::DC_RECEIVED_TIME, &dummy, 1);
-
         fetchReceivedTimes();
         computePropagationDelay(now);
         applyMasterTime();
@@ -150,6 +147,9 @@ namespace kickcat
 
     void Bus::fetchReceivedTimes()
     {
+        uint8_t dummy = 0;
+        broadcastWrite(reg::DC_RECEIVED_TIME, &dummy, 1);
+
         for (auto& slave : slaves_)
         {
             auto error = [](DatagramState const& state)
@@ -157,8 +157,18 @@ namespace kickcat
                 THROW_ERROR_DATAGRAM("Error while fetching slave DC received times", state);
             };
 
+            // Without DC an ESC has no DC register (ESC datasheet sec. I 17.3), a 2-port one not even the receive
+            // times (sec. I 9.1.2): the access does not count.
             auto process = [&slave](DatagramHeader const*, uint8_t const* data, uint16_t wkc)
             {
+                if ((wkc == 0) and (not slave.isDCSupport()))
+                {
+                    for (auto& time : slave.dc_received_time)
+                    {
+                        time = 0ns;
+                    }
+                    return DatagramState::OK;
+                }
                 if (wkc != 1)
                 {
                     return DatagramState::INVALID_WKC;
@@ -176,6 +186,11 @@ namespace kickcat
 
             auto process_ecat = [&slave](DatagramHeader const*, uint8_t const* data, uint16_t wkc)
             {
+                if ((wkc == 0) and (not slave.isDCSupport()))
+                {
+                    slave.dc_ecat_received_time = 0ns;
+                    return DatagramState::OK;
+                }
                 if (wkc != 1)
                 {
                     return DatagramState::INVALID_WKC;
@@ -243,7 +258,11 @@ namespace kickcat
     void Bus::computePropagationDelay(nanoseconds master_time)
     {
         // Get topology to find parent relationships
-        std::unordered_map<uint16_t, uint16_t> topology = getTopology(slaves_);
+        std::unordered_map<uint16_t, uint16_t> topology;
+        for (auto const& [address, link] : getTopology(slaves_))
+        {
+            topology[address] = link.parent;
+        }
 
         // Map to track consumed ports per slave (bitmap: ....3210)
         std::unordered_map<uint16_t, uint8_t> consumed_ports;
