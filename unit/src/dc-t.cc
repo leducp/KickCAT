@@ -42,6 +42,13 @@ namespace
 
     auto noop = [](DatagramState const&) {};
 
+    bool checkDCSync(Bus& bus, nanoseconds threshold)
+    {
+        bus.sendDCSyncCheck(noop);
+        bus.processAwaitingFrames();
+        return bus.processDCSyncCheck(threshold) == DCSyncStatus::SYNCHRONIZED;
+    }
+
 
     // Decorator over the segment socket: swallows outgoing frames carrying a datagram
     // matching (command, register offset), to inject frame loss in a specific bus phase.
@@ -303,7 +310,7 @@ TEST_F(DcBusTest, enable_dc_configures_time_loop_and_sync0)
         }
     }
 
-    EXPECT_TRUE(bus_->isDCSynchronized(10us));
+    EXPECT_TRUE(checkDCSync(*bus_, 10us));
 }
 
 
@@ -324,13 +331,83 @@ TEST_F(DcBusTest, is_dc_synchronized_reads_per_slave_drift)
     raw = 5000;                         // slave 3: 5us
     slaves_[3]->write(reg::DC_SYSTEM_TIME_DIFF, &raw, sizeof(raw));
 
-    EXPECT_TRUE(bus_->isDCSynchronized(6us));
-    EXPECT_FALSE(bus_->isDCSynchronized(4us));   // only slave 3 exceeds
-    EXPECT_FALSE(bus_->isDCSynchronized(150ns)); // slaves 2 and 3 exceed
-    EXPECT_TRUE(bus_->isDCSynchronized(5us));    // threshold is strict (> rejects)
+    EXPECT_TRUE(checkDCSync(*bus_, 6us));
+    EXPECT_FALSE(checkDCSync(*bus_, 4us));   // only slave 3 exceeds
+    EXPECT_FALSE(checkDCSync(*bus_, 150ns)); // slaves 2 and 3 exceed
+    EXPECT_TRUE(checkDCSync(*bus_, 5us));    // threshold is strict (> rejects)
+
+    EXPECT_EQ(100ns,  bus_->slaves()[1].dc_time_diff.value());
+    EXPECT_EQ(-200ns, bus_->slaves()[2].dc_time_diff.value());
+    EXPECT_EQ(5us,    bus_->slaves()[3].dc_time_diff.value());
 }
 
 
+TEST_F(DcBusTest, dc_sync_check_reports_lost_frame_through_error_callback)
+{
+    createSlaves(4, 100ns);
+    initBus();
+    bus_->enableDC(1ms, 0ns, 0ns);
+    ASSERT_TRUE(checkDCSync(*bus_, 10us));
+
+    filter_->target_command = Command::FPRD;
+    filter_->target_offset  = reg::DC_SYSTEM_TIME_DIFF;
+    filter_->drop_remaining = 1;
+
+    std::vector<DatagramState> errors;
+    bus_->sendDCSyncCheck([&errors](DatagramState const& state) { errors.push_back(state); });
+    EXPECT_NO_THROW(bus_->processAwaitingFrames());
+
+    ASSERT_EQ(3u, errors.size());
+    for (auto const& state : errors)
+    {
+        EXPECT_EQ(DatagramState::LOST, state);
+    }
+
+    // The values read by the previous check must not be reused.
+    for (size_t i = 1; i < bus_->slaves().size(); ++i)
+    {
+        EXPECT_FALSE(bus_->slaves()[i].dc_time_diff.has_value()) << "slave " << i;
+    }
+    EXPECT_EQ(DCSyncStatus::UNKNOWN, bus_->processDCSyncCheck(10us));
+
+    EXPECT_TRUE(checkDCSync(*bus_, 10us));
+}
+
+
+TEST_F(DcBusTest, dc_sync_check_cut_segment_reports_invalid_wkc)
+{
+    createSlaves(4, 100ns);
+    initBus();
+    bus_->enableDC(1ms, 0ns, 0ns);
+    ASSERT_TRUE(checkDCSync(*bus_, 10us));
+
+    socket_->network().setLinkState(1, 2, false);
+
+    std::vector<DatagramState> errors;
+    bus_->sendDCSyncCheck([&errors](DatagramState const& state) { errors.push_back(state); });
+    EXPECT_NO_THROW(bus_->processAwaitingFrames());
+
+    ASSERT_EQ(2u, errors.size());    // slaves 2 and 3 are behind the cut
+    for (auto const& state : errors)
+    {
+        EXPECT_EQ(DatagramState::INVALID_WKC, state);
+    }
+    EXPECT_TRUE(bus_->slaves()[1].dc_time_diff.has_value());
+    EXPECT_FALSE(bus_->slaves()[2].dc_time_diff.has_value());
+    EXPECT_FALSE(bus_->slaves()[3].dc_time_diff.has_value());
+    EXPECT_EQ(DCSyncStatus::UNKNOWN, bus_->processDCSyncCheck(10us));
+
+    // A drift read back on the reachable side outranks the failed reads.
+    uint32_t const raw = 5000;
+    slaves_[1]->write(reg::DC_SYSTEM_TIME_DIFF, &raw, sizeof(raw));
+    bus_->sendDCSyncCheck(noop);
+    bus_->processAwaitingFrames();
+    EXPECT_EQ(DCSyncStatus::NOT_SYNCHRONIZED, bus_->processDCSyncCheck(1us));
+}
+
+
+#pragma GCC diagnostic push
+#pragma GCC diagnostic ignored "-Wdeprecated-declarations"
 TEST_F(DcBusTest, is_dc_synchronized_lost_frame_returns_false_without_throwing)
 {
     createSlaves(4, 100ns);
@@ -346,6 +423,26 @@ TEST_F(DcBusTest, is_dc_synchronized_lost_frame_returns_false_without_throwing)
     EXPECT_NO_THROW(result = bus_->isDCSynchronized(10us));
     EXPECT_FALSE(result);
 }
+
+
+TEST_F(DcBusTest, is_dc_synchronized_without_dc_leaves_queued_datagrams_alone)
+{
+    createSlaves(2, 100ns);
+    initBus();
+
+    bool processed = false;
+    auto process = [&processed](DatagramHeader const*, uint8_t const*, uint16_t)
+    {
+        processed = true;
+        return DatagramState::OK;
+    };
+    link_->addDatagram(Command::BRD, createAddress(0, reg::TYPE), nullptr, 1, process, noop);
+
+    EXPECT_FALSE(bus_->isDCSynchronized(10us));
+    EXPECT_FALSE(processed);
+    link_->processDatagrams();
+}
+#pragma GCC diagnostic pop
 
 
 TEST_F(DcBusTest, drift_compensation_converges_with_injected_drift)
@@ -364,7 +461,7 @@ TEST_F(DcBusTest, drift_compensation_converges_with_injected_drift)
     // Static drift compensation (15000 FRMW frames in enableDC) absorbed the
     // injected drift: every slave tracks the reference within the loop's
     // steady-state error.
-    EXPECT_TRUE(bus_->isDCSynchronized(10us, true));
+    EXPECT_TRUE(checkDCSync(*bus_, 10us));
 
     // Step disturbance: shift slave 1's system time by 50us through its offset
     // register. The next cycles must slew it back toward the reference.
@@ -385,7 +482,7 @@ TEST_F(DcBusTest, drift_compensation_converges_with_injected_drift)
     uint32_t const final_mag = diffMagnitude(timeDiffRaw(*slaves_[1]));
     EXPECT_LT(final_mag, initial);
     EXPECT_LT(final_mag, 5000u);
-    EXPECT_TRUE(bus_->isDCSynchronized(10us));
+    EXPECT_TRUE(checkDCSync(*bus_, 10us));
 }
 
 
@@ -434,7 +531,7 @@ TEST_F(DcRingTest, split_ring_tail_segment_keeps_tracking_master_time)
 
     bus_->init();
     bus_->enableDC(1ms, 0ns, 0ns);
-    EXPECT_TRUE(bus_->isDCSynchronized(10us));
+    EXPECT_TRUE(checkDCSync(*bus_, 10us));
 
     net_->setLinkState(0, 1, false);
     ASSERT_FALSE(net_->ringIntact());
@@ -459,5 +556,5 @@ TEST_F(DcRingTest, split_ring_tail_segment_keeps_tracking_master_time)
 
     // The master-side view agrees: both frame copies are routed each cycle and the
     // tail slaves still report synchronized.
-    EXPECT_TRUE(bus_->isDCSynchronized(10us));
+    EXPECT_TRUE(checkDCSync(*bus_, 10us));
 }

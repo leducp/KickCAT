@@ -169,11 +169,24 @@ Use the following call order.
 4. In each cycle: exchange process data, call `bus.sync(timer)`, then
    `timer.wait_next_tick()`.
 
-`Bus::isDCSynchronized(threshold)` reads the system time difference register of each
-DC slave except the reference. The register holds the error between the slave clock
-and the time it receives. The call returns true when all errors are below the
-threshold. It returns false if an error exceeds it or a slave fails to reply. The
-check sends a separate frame. Use it during startup or monitoring.
+`Bus::sendDCSyncCheck(error)` queues a read of the system time difference register
+of each DC slave except the reference. The register holds the error between the
+slave clock and the time it receives. The reads travel with the next frames, so the
+check can ride along with the cyclic exchange. Each value lands in
+`Slave::dc_time_diff`. A failed read goes to the `error` callback and leaves the value
+empty. Once the frames are processed, `Bus::processDCSyncCheck(threshold)` returns
+a `DCSyncStatus`:
+
+- `NOT_SYNCHRONIZED` when a value exceeds the threshold, even if other reads failed.
+- `UNKNOWN` when no value exceeds the threshold but a read failed.
+- `SYNCHRONIZED` when every value is within the threshold.
+
+A lost frame never gives `NOT_SYNCHRONIZED` on its own: with no drift elsewhere it gives
+`UNKNOWN`, so the `error` callback can be a no-op lambda (an empty `std::function`
+throws when a datagram fails).
+
+`Bus::isDCSynchronized(threshold)` does both in one blocking call, but returns false
+for a lost frame and a drift alike. It is deprecated.
 
 ## Summary
 
@@ -185,12 +198,12 @@ check sends a separate frame. Use it during startup or monitoring.
 | Does the master write its time into the reference? | No. The reference runs free. |
 | How does the master stay in step? | `Bus::sync()` feeds the reference time to the `Timer`'s soft PLL. |
 | What happens when a drift frame is lost? | The timer repeats its last correction. |
-| How do I know the bus is synchronized? | `isDCSynchronized()` for the slaves, `Timer::locked()` for the master. |
+| How do I know the bus is synchronized? | `sendDCSyncCheck()` then `processDCSyncCheck()` for the slaves, `Timer::locked()` for the master. |
 
 ## In the code
 
 - `lib/master/src/dc.cc`: `enableDC()`, the delay computation, the drift
-  datagram, `sync()` and `isDCSynchronized()`.
+  datagram, `sync()` and the synchronization check.
 - `lib/master/include/kickcat/Bus.h`: the DC calls of the bus.
 - `lib/include/kickcat/OS/Timer.h`: the cyclic timer and its `sync_to()` and
   `coast()`.

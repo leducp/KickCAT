@@ -1,6 +1,7 @@
 #ifndef KICKCAT_SLAVE_H
 #define KICKCAT_SLAVE_H
 
+#include <optional>
 #include <sstream>
 #include <string_view>
 #include <vector>
@@ -96,6 +97,10 @@ namespace kickcat
         nanoseconds dc_ecat_received_time{0ns};
         nanoseconds delay = 0ns;
         nanoseconds dc_time_offset = 0ns;
+
+        // System time difference (0x092C) from the last Bus::sendDCSyncCheck(): received system time - local copy.
+        // Empty when that read failed.
+        std::optional<nanoseconds> dc_time_diff{};
     };
 
     // Helper to find a slave by its address
