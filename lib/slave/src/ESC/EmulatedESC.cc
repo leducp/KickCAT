@@ -18,7 +18,7 @@ namespace kickcat
         memory_.ffmus_supported = 8;
         memory_.sync_managers_supported = 8;
         memory_.ram_size        = 60;       // 60KB, IP Core max
-        memory_.port_desc       = 0x0f;     // 2 ports (0, 1), MII
+        memory_.port_desc       = 0xff;     // 4 ports, MII: any port may be wired in an emulated topology
         memory_.esc_features    = 0x01cc;
 
         // Default value is 'Request INIT State'
@@ -310,6 +310,18 @@ namespace kickcat
 
         // register access: cannot overlap memory after register space in one access
         uint16_t to_copy = std::min(size, uint16_t(0x1000 - address));
+
+        // ESC datasheet sec. I 17.3 table 70: without DC, the DC registers do not exist and an access does not count.
+        // The receive times stay: ESCs with more than 2 ports keep them (sec. I 9.1.2) and the emulated port
+        // descriptor does not follow the wiring.
+        bool const ecat = (access == ECAT_READ) or (access == ECAT_WRITE);
+        bool const dc_available = memory_.esc_features & ESC::feature::DC_AVAILABLE;
+        uint32_t const access_end = address + to_copy;
+        if (ecat and (not dc_available) and (address >= reg::DC_SYSTEM_TIME)
+            and (access_end <= reg::DC_RECEIVED_TIME + sizeof(memory_.DC)))
+        {
+            return 0;
+        }
         switch (access)
         {
             case PDI_READ:
@@ -319,9 +331,25 @@ namespace kickcat
                 return to_copy;
             }
             case PDI_WRITE:
-            case ECAT_WRITE:
             {
                 std::memcpy(pos, buffer, to_copy);
+                return to_copy;
+            }
+            case ECAT_WRITE:
+            {
+                // ECAT writes to the receive times only trigger the latch: the data is discarded.
+                bool const hits_receive_times = (address < reg::DC_SYSTEM_TIME)
+                                            and ((address + to_copy) > reg::DC_RECEIVED_TIME);
+                uint8_t receive_times[reg::DC_SYSTEM_TIME - reg::DC_RECEIVED_TIME];
+                if (hits_receive_times)
+                {
+                    std::memcpy(receive_times, memory_.DC, sizeof(receive_times));
+                }
+                std::memcpy(pos, buffer, to_copy);
+                if (hits_receive_times)
+                {
+                    std::memcpy(memory_.DC, receive_times, sizeof(receive_times));
+                }
                 return to_copy;
             }
         }
