@@ -1,6 +1,7 @@
 #ifndef KICKCAT_BUS_H
 #define KICKCAT_BUS_H
 
+#include <array>
 #include <vector>
 
 #include "kickcat/Error.h"
@@ -49,7 +50,9 @@ namespace kickcat
         void init(nanoseconds watchdog = 100ms);
 
         /// \brief Enable Distributed Clock
-        /// \details  Shall be called in PRE-OP, but some slaves needs a call in INIT
+        /// \details  Shall be called in PRE-OP, but some slaves needs a call in INIT.
+        ///           On a closed redundancy ring the propagation delays are measured with the ring opened (ESC DL
+        ///           control loop settings): from the nominal port with the port facing the redundancy one closed.
         /// \param    cycle_time    Duration of the slave cycle time
         /// \param    shift_cycle   When the DC SYNC0 shall be generated in the cycle
         /// \param    start_delay   Delay before activating the DC cycle
@@ -141,7 +144,9 @@ namespace kickcat
         /// \brief  Send drift compensation datagrams to maintain DC synchronization
         /// \details Sends one FRMW on the DC reference clock slave's system time register (0x0910): the reference
         ///          clock time it reads is written to every other DC slave, which corrects its drift against it.
-        ///          The payload is pre-filled with the master time.
+        ///          The payload is pre-filled with the reference time of the previous FRMW, carried forward by the
+        ///          master clock: slaves cut from the reference clock by a ring break receive the redundancy copy
+        ///          without the reference read and keep tracking the reference time from it.
         ///          Called cyclically during process data exchange, and repeatedly (15 000 times) during
         ///          static drift compensation at DC initialization.
         /// \param  error  Callback invoked when a datagram error occurs
@@ -282,9 +287,27 @@ namespace kickcat
         void configureFMMUs();
         void configureMailboxFMMUs();
 
+        // DC timings of one propagation delay measurement, per slave in bus order.
+        struct DcPassTiming
+        {
+            bool timed{false};
+            std::size_t segment{0};         // EPU passages of one segment share their time origin
+            bool from_master{false};        // the segment origin is the frame entering through a master port
+            uint8_t entry{0};
+            bool ambiguous{false};
+            nanoseconds epu{0};
+        };
+
         // DC helpers
         void computePropagationDelay(nanoseconds master_time); // Master time (ref point is EtherCAT epoch, NOT UNIX epoch)
         void applyMasterTime();
+        void fetchReceivedTimesWithPortClosed(Slave& slave, uint8_t port);
+        static std::vector<DcPassTiming> timeReceivedTimes(std::vector<Slave> const& slaves);
+        std::size_t referenceIndex() const;
+        nanoseconds delaysFromReference(std::vector<Slave> const& slaves, std::vector<DcPassTiming> const& timings,
+                                        std::size_t reference, std::vector<nanoseconds>& delays,
+                                        std::vector<bool>& timed, std::vector<bool>& relayed) const;
+        bool findRingPorts(std::size_t& tail, uint8_t& tail_port);
 
         std::shared_ptr<AbstractLink> link_;
         std::vector<Slave> slaves_;
@@ -337,6 +360,23 @@ namespace kickcat
         Slave* dc_slave_{nullptr};
         uint64_t last_ref_system_time_{0};     // reference 0x0910 from the last cyclic FRMW
         mutable bool last_ref_time_valid_{false};  // mutable: sync() consumes it (one sample, one use)
+
+        uint64_t relay_ref_time_{0};           // reference 0x0910 read by the last answered FRMW...
+        nanoseconds relay_stamp_{0};           // ...and the master time its payload was stamped with
+        bool relay_valid_{false};
+        struct Prefill
+        {
+            uint64_t sent{0};
+            nanoseconds stamp{0};
+        };
+        std::array<Prefill, 4> dc_prefills_{};  // payload and stamp of the FRMWs in flight
+        uint8_t dc_prefill_next_{0};
+        nanoseconds dc_prefill_shift_{0};      // taken off the relayed time so that no delay is negative
+
+        std::vector<DcPassTiming> dc_forward_;  // last measurement from the nominal port
+        bool dc_port_left_closed_{false};       // a measurement could not reopen its port: DL control to write back
+        uint16_t dc_left_closed_address_{0};
+        uint16_t dc_left_closed_control_{0};
 
         MailboxStatusFMMU mailbox_status_fmmu_{MailboxStatusFMMU::NONE};
 

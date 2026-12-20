@@ -72,6 +72,11 @@ namespace
         {
             if ((drop_remaining != 0) and matches(data, size))
             {
+                if (skip_remaining > 0)
+                {
+                    --skip_remaining;
+                    return inner_->write(data, size);
+                }
                 if (drop_remaining > 0)
                 {
                     --drop_remaining;
@@ -79,6 +84,66 @@ namespace
                 return size;    // swallowed: the frame never reaches the segment
             }
             return inner_->write(data, size);
+        }
+
+        Command  target_command{Command::NOP};
+        uint16_t target_offset{0};
+        int      drop_remaining{0};     // -1: drop forever
+        int      skip_remaining{0};     // matching frames let through before dropping
+
+    private:
+        bool matches(void const* data, int32_t size)
+        {
+            Frame frame(data, size);
+            frame.resetContext();
+            while (true)
+            {
+                auto [header, payload, wkc] = frame.peekDatagram();
+                if (header == nullptr)
+                {
+                    return false;
+                }
+                if ((header->command == target_command) and
+                    (static_cast<uint16_t>(header->address >> 16) == target_offset))
+                {
+                    return true;
+                }
+            }
+        }
+
+        std::shared_ptr<AbstractSocket> inner_;
+    };
+
+
+    // Decorator over a socket: swallows received frames carrying a datagram matching (command, register offset),
+    // to lose the answer of a datagram that reached the slaves.
+    class ReplyDropSocket final : public AbstractSocket
+    {
+    public:
+        ReplyDropSocket(std::shared_ptr<AbstractSocket> inner)
+            : inner_(std::move(inner))
+        {
+        }
+
+        void open(std::string const& iface) override { inner_->open(iface); }
+        void setTimeout(nanoseconds timeout) override { inner_->setTimeout(timeout); }
+        void close() noexcept override { inner_->close(); }
+        int32_t write(void const* data, int32_t size) override { return inner_->write(data, size); }
+
+        int32_t read(void* data, int32_t size) override
+        {
+            while (true)
+            {
+                int32_t const received = inner_->read(data, size);
+                if ((received <= 0) or (drop_remaining == 0) or (not matches(data, received)))
+                {
+                    return received;
+                }
+                if (drop_remaining > 0)
+                {
+                    --drop_remaining;
+                }
+            }
         }
 
         Command  target_command{Command::NOP};
@@ -106,6 +171,16 @@ namespace
         }
 
         std::shared_ptr<AbstractSocket> inner_;
+    };
+
+
+    // Bus exposing what the cyclic FRMW captured.
+    class ProbeBus final : public Bus
+    {
+    public:
+        using Bus::Bus;
+        bool referenceCaptured() const { return last_ref_time_valid_; }
+        uint64_t relayedReference() const { return relay_ref_time_; }
     };
 
 
@@ -256,22 +331,55 @@ namespace
     protected:
         void SetUp() override
         {
+            createRing(3);
+        }
+
+        // Line of `n` slaves closed into a ring on the tail slave's port 1. Same forwarding delay everywhere: the
+        // delay computation assumes identical ESCs (ESC datasheet sec. I 9.1.2.2).
+        void createRing(size_t n, nanoseconds forwarding_delay = 300ns)
+        {
             resetMockClock();
-            slaves_ = makeSlaves(3);
+            slaves_ = makeSlaves(n);
             for (auto& s : slaves_)
             {
                 s->loadEeprom(minimalEeprom());
+                s->setForwardingDelay(forwarding_delay);
             }
             net_ = std::make_unique<EmulatedNetwork>(pointers(slaves_));
-            net_->setRedundancyInjection(2, 1); // close the ring on the tail slave
+            net_->setRedundancyInjection(n - 1, 1); // close the ring on the tail slave
 
             socket_nominal_    = std::make_shared<PhysicalSocket>(*net_, NIC::NOMINAL);
             socket_redundancy_ = std::make_shared<PhysicalSocket>(*net_, NIC::REDUNDANCY);
             socket_nominal_->setPeer(socket_redundancy_.get());
             socket_redundancy_->setPeer(socket_nominal_.get());
-            link_ = std::make_shared<Link>(socket_nominal_, socket_redundancy_, [](){});
+            relink(socket_nominal_, socket_redundancy_);
+        }
+
+        void relink(std::shared_ptr<AbstractSocket> nominal, std::shared_ptr<AbstractSocket> redundancy)
+        {
+            link_ = std::make_shared<Link>(nominal, redundancy, [](){});
             bus_ = std::make_unique<Bus>(link_);
             bus_->configureWaitLatency(0ns, 0ns);
+        }
+
+        void disableDC(size_t node)
+        {
+            uint16_t features = 0;
+            slaves_[node]->read(reg::ESC_FEATURES, &features, sizeof(features));
+            features = static_cast<uint16_t>(features & ~ESC::feature::DC_AVAILABLE);
+            slaves_[node]->write(reg::ESC_FEATURES, &features, sizeof(features));
+        }
+
+        bool loopsOpen()
+        {
+            for (size_t node = 0; node < slaves_.size(); ++node)
+            {
+                if ((readEsc<uint16_t>(node, reg::ESC_DL_CONTROL) & 0xFF00) != 0)
+                {
+                    return false;
+                }
+            }
+            return true;
         }
 
         Slave& busSlaveOf(size_t node)
@@ -286,6 +394,94 @@ namespace
                 }
             }
             throw std::runtime_error("no bus slave at this station address");
+        }
+
+        void runCycles(int count)
+        {
+            for (int i = 0; i < count; ++i)
+            {
+                bus_->processDataWrite(noop);
+            }
+        }
+
+        template<typename T>
+        T readEsc(size_t node, uint16_t address)
+        {
+            T value{};
+            slaves_[node]->read(address, &value, sizeof(T));
+            return value;
+        }
+
+        int64_t delayRegister(size_t node)
+        {
+            return static_cast<int32_t>(readEsc<uint32_t>(node, reg::DC_SYSTEM_TIME_DELAY));
+        }
+
+        int64_t epu(size_t node)
+        {
+            return static_cast<int64_t>(readEsc<uint64_t>(node, reg::DC_ECAT_RECEIVED_TIME));
+        }
+
+        int64_t receiveTime(size_t node, uint8_t port)
+        {
+            return readEsc<uint32_t>(node, static_cast<uint16_t>(reg::DC_RECEIVED_TIME + 4 * port));
+        }
+
+        // Ground truth on the ring as it is now: latch, then time every EPU passage from the master port that fed it
+        // (head port 0 of node 0, tail port 1 of the last node), the reference being node 0 unless `reference` says.
+        // Both copies leave the master together, so the delay of a slave fed by the redundancy port is its passage
+        // from that port minus the reference passage from the nominal port. Drift free slaves only: the latched
+        // local times then share one time base.
+        void expectDelaysMatchRing(std::vector<size_t> const& tail, size_t reference = 0,
+                                   std::vector<size_t> const& skip = {}, int64_t tolerance = 0)
+        {
+            uint8_t latch = 0;
+            link_->addDatagram(Command::BWR, createAddress(0, reg::DC_RECEIVED_TIME), &latch, sizeof(latch),
+                               [](DatagramHeader const*, uint8_t const*, uint16_t) { return DatagramState::OK; },
+                               [](DatagramState const&) {});
+            link_->processDatagrams();
+            size_t const last = slaves_.size() - 1;
+            auto fromPort = [&](size_t node)
+            {
+                bool const fed_by_tail = std::find(tail.begin(), tail.end(), node) != tail.end();
+                if (fed_by_tail)
+                {
+                    return epu(node) - receiveTime(last, 1);
+                }
+                return epu(node) - receiveTime(0, 0);
+            };
+            int64_t const ref = fromPort(reference);
+            for (size_t node = 0; node < slaves_.size(); ++node)
+            {
+                if (std::find(skip.begin(), skip.end(), node) != skip.end())
+                {
+                    continue;
+                }
+                EXPECT_LE(abs(fromPort(node) - ref - delayRegister(node)), tolerance) << "node " << node;
+            }
+        }
+
+        // Every DC slave against the reference clock, at one instant.
+        int64_t worstClockError(nanoseconds bias_of_tail, std::vector<size_t> const& tail, size_t reference = 0,
+                                std::vector<size_t> const& skip = {})
+        {
+            nanoseconds const instant = since_ecat_epoch();
+            nanoseconds const ref = slaves_[reference]->systemTimeAt(instant);
+            int64_t worst = 0;
+            for (size_t node = 0; node < slaves_.size(); ++node)
+            {
+                if ((node == reference) or (std::find(skip.begin(), skip.end(), node) != skip.end()))
+                {
+                    continue;
+                }
+                nanoseconds error = slaves_[node]->systemTimeAt(instant) - ref;
+                if (std::find(tail.begin(), tail.end(), node) != tail.end())
+                {
+                    error -= bias_of_tail;
+                }
+                worst = std::max(worst, static_cast<int64_t>(abs(error.count())));
+            }
+            return worst;
         }
 
         std::vector<std::unique_ptr<EmulatedESC>> slaves_;
@@ -781,6 +977,22 @@ TEST_F(DcBusTest, reversed_slave_position_in_line_resolved_by_receive_times)
 }
 
 
+TEST_F(DcBusTest, enable_dc_leaves_the_loop_settings_alone)
+{
+    createSlaves(4, 100ns);
+    initBus();
+
+    // A port the application closed on purpose: not the DC measurement's business.
+    uint16_t const closed = 0x0C00;
+    writeRegister(*link_, bus_->slaves()[3].address, reg::ESC_DL_CONTROL, closed);
+    bus_->enableDC(1ms, 0ns, 0ns);
+
+    uint16_t control = 0;
+    slaves_[3]->read(reg::ESC_DL_CONTROL, &control, sizeof(control));
+    EXPECT_EQ(closed, control);
+}
+
+
 TEST_F(DcBusTest, enable_dc_configures_time_loop_and_sync0)
 {
     createSlaves(3, 100ns);
@@ -1076,11 +1288,11 @@ TEST_F(DcBusTest, enable_dc_throws_when_start_time_read_keeps_failing)
 }
 
 
-TEST_F(DcRingTest, split_ring_tail_segment_keeps_tracking_master_time)
+TEST_F(DcRingTest, split_ring_tail_segment_keeps_tracking_the_reference_time)
 {
     // Drifting tail slaves: after the split they are cut from the reference clock
     // (slave 0) and only see the FRMW copy injected on the redundancy NIC. The
-    // FRMW prefill (master time) must keep them disciplined to the master clock
+    // FRMW prefill (reference time relayed by the master) must keep them disciplined
     // instead of slamming their system time toward zero.
     slaves_[1]->setClockDrift(80.0);
     slaves_[2]->setClockDrift(-120.0);
@@ -1092,9 +1304,9 @@ TEST_F(DcRingTest, split_ring_tail_segment_keeps_tracking_master_time)
     net_->setLinkState(0, 1, false);
     ASSERT_FALSE(net_->ringIntact());
 
-    // The switch from reference-slave time to master prefill time is a millisecond
-    // scale step under the mocked clock (1ms per now() call); the loop
-    // slews it away at the speed-counter-start bound (~4us per cycle).
+    // The switch to the redundancy copy is a millisecond scale step under the mocked
+    // clock (1ms per call); the loop slews it away at the speed-counter-start bound
+    // (~4us per cycle).
     for (int i = 0; i < 400; ++i)
     {
         bus_->processDataWrite(noop);
@@ -1103,8 +1315,8 @@ TEST_F(DcRingTest, split_ring_tail_segment_keeps_tracking_master_time)
     nanoseconds const master_now = since_ecat_epoch();
     for (size_t i = 1; i < slaves_.size(); ++i)
     {
-        // Still on master time (a zero payload would leave an offset of ~26 years
-        // of ecat epoch, and a saturated 0x92C of ~2.1s).
+        // Still near the reference time, bound to master time at init (a zero payload
+        // would leave an offset of ~26 years of ecat epoch, and a saturated 0x92C of ~2.1s).
         EXPECT_LT(abs((slaves_[i]->localSystemTime() - master_now).count()),
                   duration_cast<nanoseconds>(20ms).count()) << "slave " << i;
         EXPECT_LT(diffMagnitude(timeDiffRaw(*slaves_[i])), 10000u) << "slave " << i;
@@ -1411,4 +1623,287 @@ TEST(DcTopologyTest, closed_ring_never_hides_a_reversed_slave)
     TopologyLink const& x = topology.at(address[1]);
     bool const placed_right = (x.parent == address[0]) and (x.parent_port == 3) and (x.entry_port == 1);
     EXPECT_TRUE(placed_right or x.ambiguous);
+}
+
+
+TEST_F(DcRingTest, closed_ring_delays_are_measured_on_the_opened_ring)
+{
+    createRing(5);
+    bus_->init();
+    ASSERT_TRUE(link_->isRingClosed());
+    bus_->enableDC(1ms, 0ns, 0ns);
+
+    // Delays of the line the ring becomes with the tail port closed: what the last measurement latched.
+    for (size_t node = 0; node < slaves_.size(); ++node)
+    {
+        EXPECT_EQ(epu(node) - epu(0), busSlaveOf(node).delay.count()) << "node " << node;
+        EXPECT_EQ(epu(node) - epu(0), delayRegister(node)) << "node " << node;
+        EXPECT_EQ(0, readEsc<uint16_t>(node, reg::ESC_DL_CONTROL) & 0xFF02) << "node " << node << ": loop not reopened";
+    }
+    EXPECT_EQ(1200ns, busSlaveOf(4).delay);
+
+    runCycles(2);
+    EXPECT_TRUE(net_->ringIntact());
+    EXPECT_TRUE(link_->isRingClosed());
+    EXPECT_TRUE(checkDCSync(*bus_, 10ns));
+}
+
+
+TEST_F(DcRingTest, ring_broken_before_init_times_each_side_from_its_master_port)
+{
+    createRing(5);
+    net_->setSendLatency(false, 1ms);   // both copies on the wire together (the redundancy one is routed 1 ms later)
+    net_->setLinkState(2, 3, false);
+    bus_->init();
+    ASSERT_FALSE(link_->isRingClosed());
+    bus_->enableDC(1ms, 0ns, 0ns);
+    expectDelaysMatchRing({3, 4});
+
+    slaves_[0]->setClockDrift(50.0);
+    slaves_[4]->setClockDrift(-40.0);
+    runCycles(800);
+    EXPECT_LT(worstClockError(0ns, {}), 1000);
+}
+
+
+TEST_F(DcRingTest, split_ring_tail_follows_the_reference_clock_not_the_master_clock)
+{
+    slaves_[0]->setClockDrift(50.0);    // the reference runs away from the master clock
+    bus_->init();
+    bus_->enableDC(1ms, 0ns, 0ns);
+
+    net_->setLinkState(0, 1, false);
+    for (int i = 0; i < 400; ++i)
+    {
+        bus_->processDataWrite(noop);
+    }
+
+    auto tailToReference = [this](nanoseconds instant)
+    {
+        return (slaves_[2]->systemTimeAt(instant) - slaves_[0]->systemTimeAt(instant)).count();
+    };
+    nanoseconds const start = since_ecat_epoch();
+    int64_t const before = tailToReference(start);
+    for (int i = 0; i < 400; ++i)
+    {
+        bus_->processDataWrite(noop);
+    }
+    nanoseconds const end = since_ecat_epoch();
+
+    // Seconds of mocked clock: a tail on the master clock would have drifted tens of us from the reference.
+    ASSERT_GT(end - start, 1s);
+    EXPECT_LT(abs(tailToReference(end) - before), 1000);
+}
+
+
+TEST_F(DcRingTest, failed_measurement_reopens_the_ring)
+{
+    createRing(5);
+    auto nominal = std::make_shared<DropFilterSocket>(socket_nominal_);
+    auto redundancy = std::make_shared<DropFilterSocket>(socket_redundancy_);
+    relink(nominal, redundancy);
+    bus_->init();
+
+    // Every receive time read lost: the measurement fails with a port closed.
+    for (auto filter : {nominal, redundancy})
+    {
+        filter->target_command = Command::FPRD;
+        filter->target_offset = reg::DC_RECEIVED_TIME;
+        filter->drop_remaining = -1;
+    }
+    EXPECT_THROW(bus_->enableDC(1ms, 0ns, 0ns), ErrorDatagram);
+    EXPECT_TRUE(loopsOpen());
+
+    for (auto filter : {nominal, redundancy})
+    {
+        filter->drop_remaining = 0;
+    }
+    uint16_t dl_status = 0;
+    readRegister(*link_, busSlaveOf(0).address, reg::ESC_DL_STATUS, dl_status);
+    EXPECT_TRUE(net_->ringIntact());
+}
+
+
+TEST_F(DcRingTest, lost_answer_to_the_port_close_still_reopens_it)
+{
+    createRing(5);
+    auto redundancy = std::make_shared<ReplyDropSocket>(socket_redundancy_);
+    relink(socket_nominal_, redundancy);
+    bus_->init();
+
+    // The close reaches the tail through the nominal copy, which comes back on the redundancy port; the redundancy copy,
+    // behind it, finds the tail port closed and is lost. Lose the answer there.
+    redundancy->target_command = Command::FPWR;
+    redundancy->target_offset = reg::ESC_DL_CONTROL;
+    redundancy->drop_remaining = 1;
+    EXPECT_THROW(bus_->enableDC(1ms, 0ns, 0ns), ErrorDatagram);
+    EXPECT_EQ(0, redundancy->drop_remaining);
+    EXPECT_TRUE(loopsOpen());
+}
+
+
+TEST_F(DcRingTest, enable_dc_reopens_a_port_left_closed_by_an_aborted_measurement)
+{
+    createRing(5);
+    auto nominal = std::make_shared<DropFilterSocket>(socket_nominal_);
+    auto redundancy = std::make_shared<DropFilterSocket>(socket_redundancy_);
+    relink(nominal, redundancy);
+    bus_->init();
+
+    // Every attempt to reopen the tail port lost: the measurement gives up with the port closed.
+    for (auto filter : {nominal, redundancy})
+    {
+        filter->target_command = Command::FPWR;
+        filter->target_offset = reg::ESC_DL_CONTROL;
+        filter->skip_remaining = 1;
+        filter->drop_remaining = -1;
+    }
+    EXPECT_THROW(bus_->enableDC(1ms, 0ns, 0ns), Error);
+    EXPECT_FALSE(loopsOpen());
+
+    for (auto filter : {nominal, redundancy})
+    {
+        filter->drop_remaining = 0;
+    }
+    bus_->enableDC(1ms, 0ns, 0ns);
+    EXPECT_TRUE(loopsOpen());
+}
+
+
+TEST_F(DcRingTest, tail_delays_stay_positive_on_a_ring_broken_at_init)
+{
+    createRing(5);
+    disableDC(0);
+    disableDC(1);
+    net_->connect(0, 3, 1, 0);
+    net_->connect(0, 1, 2, 0);
+    net_->connect(2, 1, 3, 0);
+    net_->connect(3, 1, 4, 0);
+    net_->setInjection(0, 0);
+    net_->setSendLatency(false, 1ms);
+    net_->setLinkState(3, 4, false);
+    bus_->init();
+    bus_->enableDC(1ms, 0ns, 0ns);
+
+    // Measured as it is: D's passage from the redundancy port comes before the reference's from the nominal one.
+    EXPECT_EQ(0, delayRegister(4));
+    runCycles(400);
+    EXPECT_LT(worstClockError(0ns, {}, 2, {0, 1}), 1000);
+}
+
+
+TEST_F(DcRingTest, large_closed_ring_is_measured)
+{
+    // Enough slaves that the delay writes travel in one burst right after the last loop change.
+    createRing(60, 100ns);
+    bus_->init();
+    bus_->enableDC(1ms, 0ns, 0ns);
+    EXPECT_EQ(5900ns, busSlaveOf(59).delay);
+    EXPECT_TRUE(loopsOpen());
+}
+
+
+TEST_F(DcRingTest, lost_final_reopen_is_retried)
+{
+    createRing(5);
+    auto nominal = std::make_shared<DropFilterSocket>(socket_nominal_);
+    auto redundancy = std::make_shared<DropFilterSocket>(socket_redundancy_);
+    relink(nominal, redundancy);
+    bus_->init();
+
+    // DL control writes: tail close, tail reopen. Lose the reopen once on both ports.
+    for (auto filter : {nominal, redundancy})
+    {
+        filter->target_command = Command::FPWR;
+        filter->target_offset = reg::ESC_DL_CONTROL;
+        filter->skip_remaining = 1;
+        filter->drop_remaining = 1;
+    }
+    EXPECT_NO_THROW(bus_->enableDC(1ms, 0ns, 0ns));
+    EXPECT_EQ(0, nominal->drop_remaining);
+    EXPECT_TRUE(loopsOpen());
+}
+
+
+TEST_F(DcRingTest, frmw_answer_without_the_reference_is_no_reference_reading)
+{
+    createRing(5);
+    auto nominal = std::make_shared<DropFilterSocket>(socket_nominal_);
+    link_ = std::make_shared<Link>(nominal, socket_redundancy_, [](){});
+    auto probe = std::make_unique<ProbeBus>(link_);
+    ProbeBus& bus = *probe;
+    bus_ = std::move(probe);
+    bus_->configureWaitLatency(0ns, 0ns);
+    slaves_[0]->setClockDrift(50.0);    // an exactly predicted reference reads as an echo: one sample coasted
+    bus_->init();
+    bus_->enableDC(1ms, 0ns, 0ns);
+    net_->setLinkState(1, 2, false);
+    runCycles(5);
+    EXPECT_TRUE(bus.referenceCaptured());
+
+    // The copy through the reference lost: only the tail's copy returns, written by slaves that did not read.
+    nominal->target_command = Command::FRMW;
+    nominal->target_offset = reg::DC_SYSTEM_TIME;
+    nominal->drop_remaining = 1;
+    runCycles(1);
+    EXPECT_EQ(0, nominal->drop_remaining);
+    EXPECT_FALSE(bus.referenceCaptured());
+}
+
+
+TEST_F(DcRingTest, enable_dc_survives_a_port_left_closed_on_a_slave_now_gone)
+{
+    createRing(5);
+    auto nominal = std::make_shared<DropFilterSocket>(socket_nominal_);
+    auto redundancy = std::make_shared<DropFilterSocket>(socket_redundancy_);
+    relink(nominal, redundancy);
+    bus_->init();
+    for (auto filter : {nominal, redundancy})
+    {
+        filter->target_command = Command::FPWR;
+        filter->target_offset = reg::ESC_DL_CONTROL;
+        filter->skip_remaining = 1;
+        filter->drop_remaining = -1;
+    }
+    EXPECT_THROW(bus_->enableDC(1ms, 0ns, 0ns), Error);
+
+    // The slave whose port stayed closed is gone when the bus is brought up again.
+    for (auto filter : {nominal, redundancy})
+    {
+        filter->drop_remaining = 0;
+    }
+    net_->setLinkState(3, 4, false);
+    net_->setMasterLinkState(true, false);
+    bus_->init();
+    ASSERT_EQ(4u, bus_->slaves().size());
+    EXPECT_NO_THROW(bus_->enableDC(1ms, 0ns, 0ns));
+}
+
+
+TEST_F(DcRingTest, each_frmw_answer_is_checked_against_its_own_payload)
+{
+    createRing(5);
+    slaves_[0]->setClockDrift(50.0);
+    auto nominal = std::make_shared<DropFilterSocket>(socket_nominal_);
+    link_ = std::make_shared<Link>(nominal, socket_redundancy_, [](){});
+    auto probe = std::make_unique<ProbeBus>(link_);
+    ProbeBus& bus = *probe;
+    bus_ = std::move(probe);
+    bus_->configureWaitLatency(0ns, 0ns);
+    bus_->init();
+    bus_->enableDC(1ms, 0ns, 0ns);
+    net_->setLinkState(1, 2, false);
+    runCycles(20);
+
+    // Two FRMW in flight (one frame), the copy through the reference lost: only payload echoes come back.
+    nominal->target_command = Command::FRMW;
+    nominal->target_offset = reg::DC_SYSTEM_TIME;
+    nominal->drop_remaining = 1;
+    uint64_t const relayed = bus.relayedReference();
+    bus_->sendDriftCompensation(noop);
+    bus_->sendDriftCompensation(noop);
+    link_->processDatagrams();
+    EXPECT_EQ(0, nominal->drop_remaining);
+    EXPECT_EQ(relayed, bus.relayedReference());
+    EXPECT_FALSE(bus.referenceCaptured());
 }
