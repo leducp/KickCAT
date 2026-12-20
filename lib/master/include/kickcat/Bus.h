@@ -7,6 +7,7 @@
 #include "kickcat/Error.h"
 #include "kickcat/Frame.h"
 #include "AbstractLink.h"
+#include "Diagnostics.h"
 #include "Slave.h"
 
 namespace kickcat
@@ -51,8 +52,10 @@ namespace kickcat
 
         /// \brief Enable Distributed Clock
         /// \details  Shall be called in PRE-OP, but some slaves needs a call in INIT.
-        ///           On a closed redundancy ring the propagation delays are measured with the ring opened (ESC DL
-        ///           control loop settings): from the nominal port with the port facing the redundancy one closed.
+        ///           On a closed redundancy ring the propagation delays are measured twice with the ring opened
+        ///           (ESC DL control loop settings): from the nominal port with the port facing the redundancy one
+        ///           closed, and from the redundancy port with the port facing the nominal one closed. The second
+        ///           measurement gives the delays the slaves cut from the nominal port take on a cable break.
         /// \param    cycle_time    Duration of the slave cycle time
         /// \param    shift_cycle   When the DC SYNC0 shall be generated in the cycle
         /// \param    start_delay   Delay before activating the DC cycle
@@ -147,6 +150,9 @@ namespace kickcat
         ///          The payload is pre-filled with the reference time of the previous FRMW, carried forward by the
         ///          master clock: slaves cut from the reference clock by a ring break receive the redundancy copy
         ///          without the reference read and keep tracking the reference time from it.
+        ///          On a redundancy ring measured by enableDC(), the working counters of the two FRMW copies tell
+        ///          where the ring broke: the delays precomputed for that cut are written through datagrams appended
+        ///          to the following cycles. A heal writes the delays of the closed ring back.
         ///          Called cyclically during process data exchange, and repeatedly (15 000 times) during
         ///          static drift compensation at DC initialization.
         /// \param  error  Callback invoked when a datagram error occurs
@@ -293,21 +299,36 @@ namespace kickcat
             bool timed{false};
             std::size_t segment{0};         // EPU passages of one segment share their time origin
             bool from_master{false};        // the segment origin is the frame entering through a master port
+            std::size_t parent{0};          // own index when linked to the master
+            uint8_t parent_port{0};
             uint8_t entry{0};
+            uint8_t open{0};                // open ports during the measurement
             bool ambiguous{false};
             nanoseconds epu{0};
+            std::array<nanoseconds, 4> port_time{};  // frame received at each open port, segment origin
+
+            uint8_t previousOpenPort(uint8_t port) const;
         };
 
         // DC helpers
         void computePropagationDelay(nanoseconds master_time); // Master time (ref point is EtherCAT epoch, NOT UNIX epoch)
         void applyMasterTime();
-        void fetchReceivedTimesWithPortClosed(Slave& slave, uint8_t port);
+        void latchReceivedTimes(uint8_t latch_mode);
+        void fetchReceivedTimesWithPortClosed(Slave& slave, uint8_t port, uint8_t latch_mode);
         static std::vector<DcPassTiming> timeReceivedTimes(std::vector<Slave> const& slaves);
         std::size_t referenceIndex() const;
         nanoseconds delaysFromReference(std::vector<Slave> const& slaves, std::vector<DcPassTiming> const& timings,
                                         std::size_t reference, std::vector<nanoseconds>& delays,
                                         std::vector<bool>& timed, std::vector<bool>& relayed) const;
-        bool findRingPorts(std::size_t& tail, uint8_t& tail_port);
+        bool findRingPorts(std::size_t& head, uint8_t& head_port, std::size_t& tail, uint8_t& tail_port);
+        void measureRing(std::size_t head, uint8_t head_port);
+
+        // Ring break handling, from sendDriftCompensation()
+        void updateRingDelays();
+        void watchRing();
+        std::size_t ringCutIndex(RingCut const& cut) const;
+        void applyRingCut(std::size_t cut);
+        void writeRingDelays(int& budget);
 
         std::shared_ptr<AbstractLink> link_;
         std::vector<Slave> slaves_;
@@ -372,11 +393,46 @@ namespace kickcat
         std::array<Prefill, 4> dc_prefills_{};  // payload and stamp of the FRMWs in flight
         uint8_t dc_prefill_next_{0};
         nanoseconds dc_prefill_shift_{0};      // taken off the relayed time so that no delay is negative
+        nanoseconds dc_prefill_shift_target_{0};  // applied once the delays it goes with are acknowledged
 
         std::vector<DcPassTiming> dc_forward_;  // last measurement from the nominal port
+        std::vector<DcPassTiming> dc_reverse_;  // ring opened at the head, from the redundancy port; empty without a ring
+        nanoseconds dc_closed_loop_{0};         // entry to EPU passage of a slave entered on port 1 with port 0 closed
         bool dc_port_left_closed_{false};       // a measurement could not reopen its port: DL control to write back
         uint16_t dc_left_closed_address_{0};
         uint16_t dc_left_closed_control_{0};
+
+        // Working counters of the two copies of the cyclic FRMW: slaves reached from each master port.
+        struct RingSplit
+        {
+            uint16_t from_nominal{0};
+            uint16_t from_redundancy{0};
+            bool operator==(RingSplit const& other) const
+            {
+                return (from_nominal == other.from_nominal) and (from_redundancy == other.from_redundancy);
+            }
+            bool operator!=(RingSplit const& other) const { return not (*this == other); }
+        };
+        RingSplit dc_ring_split_;                     // last FRMW answer
+        bool dc_ring_split_fresh_{false};
+        RingSplit dc_ring_split_previous_;            // the one before, to confirm a split that does not add up
+        RingSplit dc_ring_split_applied_;
+        uint16_t dc_ring_count_{0};                   // FRMW working counter on the closed ring
+        RingCutLocator dc_ring_locator_;
+        bool dc_ring_{false};                         // a redundancy ring, closed or open, at enableDC()
+        bool dc_ring_open_{false};                    // the delay targets describe the broken ring
+
+        std::vector<nanoseconds> dc_scratch_delays_;  // break handling buffers, sized at enableDC()
+        std::vector<bool> dc_scratch_tail_;
+        std::vector<bool> dc_scratch_relayed_;
+
+        std::vector<nanoseconds> dc_delay_target_;    // per slave system time delay the register shall hold
+        std::vector<nanoseconds> dc_delay_written_;   // per slave system time delay the slave acknowledged
+        std::vector<nanoseconds> dc_delay_sent_;      // per slave system time delay of the write in flight
+        std::vector<uint8_t> dc_delay_attempts_;      // writes since the target changed, given up past a bound
+        std::size_t dc_delay_cursor_{0};
+        uint32_t dc_ring_cycle_{0};
+        bool dc_delays_pending_{false};
 
         MailboxStatusFMMU mailbox_status_fmmu_{MailboxStatusFMMU::NONE};
 

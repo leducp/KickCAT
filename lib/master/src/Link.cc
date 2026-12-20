@@ -414,16 +414,27 @@ namespace kickcat
     {
         bool nom = frame_nominal_.isDatagramAvailable();
         bool red = frame_redundancy_.isDatagramAvailable();
+        nominal_copy_wkc_ = -1;
 
         // When using the bus without redundancy not nom and red is the used case.
         if (not nom and red)
         {
-            return frame_redundancy_.nextDatagram();
+            auto single = frame_redundancy_.nextDatagram();
+            if (sentOnNominalPort(frame_redundancy_))
+            {
+                nominal_copy_wkc_ = std::get<2>(single);
+            }
+            return single;
         }
 
         if (nom and not red)
         {
-            return frame_nominal_.nextDatagram();
+            auto single = frame_nominal_.nextDatagram();
+            if (sentOnNominalPort(frame_nominal_))
+            {
+                nominal_copy_wkc_ = std::get<2>(single);
+            }
+            return single;
         }
 
         auto [header_nominal, data_nominal, wkc_nominal] = frame_nominal_.nextDatagram();
@@ -451,6 +462,11 @@ namespace kickcat
         }
 
         // Two copies of the same datagram: each one carries the events and wkc of its own ring segment.
+        nominal_copy_wkc_ = wkc_redundancy;
+        if (sentOnNominalPort(frame_nominal_))
+        {
+            nominal_copy_wkc_ = wkc_nominal;
+        }
         header_nominal->irq |= header_redundancy->irq;
         uint16_t wkc = wkc_nominal + wkc_redundancy;
         switch (header_nominal->command)
