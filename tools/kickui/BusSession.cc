@@ -209,8 +209,8 @@ namespace kickcat::kickui
         interfaces_ = listInterfaces();
         // The GUI master attaches to the software simulator as the TapSocket client
         // (tap:server is the simulator's role). createSockets() needs the literal
-        // "tap:client"; the combo shows the friendly description instead.
-        interfaces_.push_back({"tap:client", "tap to simulation"});
+        // "tap:client"; the connect page shows the description under it.
+        interfaces_.push_back({"tap:client", "KickCAT simulator"});
     }
 
     void BusSession::detectNetworks()
