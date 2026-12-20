@@ -667,6 +667,32 @@ TEST(LoopbackSocket, runs_frame_through_slave_and_ticks)
     ASSERT_EQ(*wkc, 1);
 }
 
+TEST(LoopbackSocket, returns_frames_in_write_order)
+{
+    EmulatedESC esc;
+    LoopbackSocket sock({&esc}, [](){});
+
+    int32_t sizes[2];
+    for (uint8_t index = 0; index < 2; ++index)
+    {
+        Frame frame;
+        uint16_t value = 0;
+        frame.addDatagram(index, Command::BRD, createAddress(0, reg::TYPE), &value, sizeof(value));
+        sizes[index] = frame.finalize();
+        ASSERT_EQ(sock.write(frame.data(), sizes[index]), sizes[index]);
+    }
+
+    for (uint8_t index = 0; index < 2; ++index)
+    {
+        Frame response;
+        ASSERT_EQ(sock.read(response.data(), ETH_MAX_SIZE), sizes[index]);
+        auto [header, data, wkc] = response.peekDatagram();
+        ASSERT_NE(header, nullptr);
+        ASSERT_EQ(header->index, index);
+    }
+    ASSERT_EQ(sock.read(nullptr, 0), 0);
+}
+
 static void configureOutputFmmuAndEnterSafeOP(EmulatedESC& esc, uint8_t fmmu_type)
 {
     uint8_t pre_op = State::PRE_OP;
