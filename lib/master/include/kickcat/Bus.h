@@ -27,6 +27,13 @@ namespace kickcat
         return (static_cast<uint8_t>(a) & static_cast<uint8_t>(b)) != 0;
     }
 
+    enum class DCSyncStatus
+    {
+        SYNCHRONIZED,       // every DC slave read back a time difference within the threshold
+        NOT_SYNCHRONIZED,   // at least one DC slave read back a time difference above the threshold
+        UNKNOWN,            // no time difference above the threshold, but at least one read failed (or none was sent)
+    };
+
     class Bus
     {
     public:
@@ -140,12 +147,27 @@ namespace kickcat
         /// \param  error  Callback invoked when a datagram error occurs
         void sendDriftCompensation(std::function<void(DatagramState const&)> const& error);
 
+        /// \brief  Queue a read of the system time difference register (0x092C) of each DC slave but the reference.
+        /// \details Each read that succeeds stores its value in Slave::dc_time_diff. A read that fails (lost frame,
+        ///          invalid working counter) is reported through error and leaves Slave::dc_time_diff empty.
+        ///          Evaluate the result with processDCSyncCheck() once the frames are processed.
+        /// \param  error  Callback invoked when a datagram error occurs
+        void sendDCSyncCheck(std::function<void(DatagramState const&)> const& error);
+
+        /// \brief  Evaluate the time differences read by the last sendDCSyncCheck().
+        /// \param  threshold  Maximum acceptable time difference in nanoseconds
+        /// \param  log_all    Log every slave's time difference, not only the ones above the threshold
+        /// \return NOT_SYNCHRONIZED if a slave is above the threshold, even when other reads failed.
+        ///         Otherwise UNKNOWN if a read failed, else SYNCHRONIZED.
+        DCSyncStatus processDCSyncCheck(nanoseconds threshold = 1000ns, bool log_all = false);
+
         /// \brief  Check if distributed clocks are synchronized
         /// \details Reads the system time difference register (0x092C) of each DC slave.
         ///          The value converges to zero when the slave is synchronized with the reference clock.
         /// \param  threshold  Maximum acceptable time difference in nanoseconds
         /// \return true if all DC slaves are synchronized within the given threshold,
         ///         false if any status could not be read (lost frame, invalid working counter)
+        [[deprecated("a lost frame is indistinguishable from a drift: use sendDCSyncCheck() and processDCSyncCheck()")]]
         bool isDCSynchronized(nanoseconds threshold = 1000ns, bool log_all = false);
 
 

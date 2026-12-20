@@ -250,26 +250,35 @@ int main(int argc, char *argv[])
             }
 
 
+            bool const telemetry = (i % 1000) == 0;
+            if (telemetry)
+            {
+                bus.sendDCSyncCheck(false_alarm);
+            }
+
             bus.sendLogicalRead(false_alarm);  // Update inputPDO
             bus.sendLogicalWrite(false_alarm); // Update outputPDO
             bus.processAwaitingFrames();
             bus.finalizeDatagrams();
 
-            if ((i % 1000) == 0)
+            if (telemetry)
             {
                 // ~1 Hz PLL/DC telemetry. ema is the lock metric; slavesDC is the slave-side
                 // hardware SYNC, distinct from the master soft PLL.
-                bool const dc_synced = bus.isDCSynchronized(10us);
-
                 char const* pll_state = "acquiring";
                 if (timer.locked())
                 {
                     pll_state = "locked";
                 }
                 char const* dc_state = "no";
-                if (dc_synced)
+                DCSyncStatus const dc_status = bus.processDCSyncCheck(10us);
+                if (dc_status == DCSyncStatus::SYNCHRONIZED)
                 {
                     dc_state = "yes";
+                }
+                else if (dc_status == DCSyncStatus::UNKNOWN)
+                {
+                    dc_state = "unknown";
                 }
                 printf("PLL %-9s  phaseErr=%+8lld ns  ema=%+9.1f ns  drift=%+7.2f ppm (avg %+6.2f)  corr=%+6lld ns  samples=%9llu  slavesDC=%s\n",
                     pll_state,

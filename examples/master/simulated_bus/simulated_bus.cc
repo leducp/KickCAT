@@ -154,10 +154,19 @@ int main(int argc, char** argv)
         if (use_dc)
         {
             bus.enableDC(1ms, 0ns, 0ns);
+
+            bus.sendDCSyncCheck([](DatagramState const&) {});
+            bus.processAwaitingFrames();
+
             char const* synced = "no";
-            if (bus.isDCSynchronized())
+            DCSyncStatus const dc_status = bus.processDCSyncCheck();
+            if (dc_status == DCSyncStatus::SYNCHRONIZED)
             {
                 synced = "yes";
+            }
+            else if (dc_status == DCSyncStatus::UNKNOWN)
+            {
+                synced = "unknown";
             }
             printf("DC initialized, synchronized: %s\n", synced);
         }
