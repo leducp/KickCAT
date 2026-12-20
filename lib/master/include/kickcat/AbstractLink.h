@@ -82,6 +82,13 @@ namespace kickcat
         /// \brief Check if redundancy is needed to handle the current bus. If yes it means to system is already degraded.
         virtual void checkRedundancyNeeded() = 0;
 
+        /// \brief In a datagram callback: the working counter of the copy sent on the nominal port, -1 when that copy
+        ///        did not come back. With the total, it tells how many slaves each side of a broken ring holds.
+        virtual int32_t nominalCopyWkc() const { return -1; }
+
+        /// \brief Datagrams that can still be added before the next processDatagrams().
+        virtual int freeDatagramSlots() const { return 255; }
+
         /// \brief True when the last frame back crossed over to the other port: the ring is closed. A frame back on
         ///        the port it was sent from means the ring is open. Links without redundancy support never see a ring.
         virtual bool isRingClosed() const { return false; }

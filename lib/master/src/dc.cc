@@ -56,7 +56,14 @@ namespace kickcat
 {
     namespace
     {
+        constexpr uint8_t PROCESSING_DIRECTION = 0;    // receive time latch mode 0x0936
+        constexpr uint8_t FORWARDING_DIRECTION = 1;
         constexpr uint16_t TEMPORARY_LOOP = 1 << 1;    // ESC DL control 0x0100[1]
+        constexpr uint16_t SPEED_COUNTER_START = 0x1000;
+        // Break handling datagrams appended to one cycle: one frame at most.
+        constexpr int RING_DATAGRAMS_PER_CYCLE = MAX_ETHERCAT_DATAGRAMS;
+        constexpr uint8_t RING_WRITE_ATTEMPTS = 8;          // at full rate, then one attempt per backoff period
+        constexpr uint32_t RING_WRITE_BACKOFF = 64;
 
         // A slave fed by the other master port than the reference may pass the frame before the reference does: its
         // delay would be negative, which the ESC datasheet gives no meaning to (sec. II 2.15.2.3). The relayed time,
@@ -79,6 +86,19 @@ namespace kickcat
                 }
             }
             return -smallest;
+        }
+
+        KICKCAT_PACKED_BEGIN
+        struct DelayWrite
+        {
+            uint32_t delay;                 // 0x0928
+            uint32_t time_difference;       // 0x092C
+            uint16_t speed_counter_start;   // 0x0930
+        } KICKCAT_PACKED_END;
+        static_assert(sizeof(DelayWrite) == reg::DC_SPEED_CNT_START + sizeof(uint16_t) - reg::DC_SYSTEM_TIME_DELAY);
+
+        void ignored(DatagramState const&)
+        {
         }
     }
 
@@ -118,7 +138,15 @@ namespace kickcat
         relay_valid_ = false;
 
         //-------- Apply propagation delay and system time offset -------//
+        dc_reverse_.clear();
         dc_prefill_shift_ = 0ns;
+        dc_prefill_shift_target_ = 0ns;
+        dc_ring_open_ = false;
+        dc_ring_split_fresh_ = false;
+        dc_ring_split_applied_ = {};
+        dc_ring_split_previous_ = {};
+        dc_ring_count_ = 0;
+        dc_delays_pending_ = false;
 
         // A previous measurement that could not reopen its port left the ring looking broken.
         if (dc_port_left_closed_)
@@ -142,6 +170,10 @@ namespace kickcat
         {
             dc_warning("Redundancy ring without a single port pair to open it: propagation delays measured on the closed ring\n");
         }
+        if (ring)
+        {
+            measureRing(ring->head, ring->head_port);
+        }
 
         // Trigger latch time on received registers whenever the frame pass by the port 0-3.
         // Master time is sampled before sending the latch frame: the offsets are computed
@@ -151,17 +183,43 @@ namespace kickcat
         if (ring)
         {
             // Ring opened at the tail: a line from the nominal port.
-            fetchReceivedTimesWithPortClosed(slaves_[ring->tail], ring->tail_port);
+            fetchReceivedTimesWithPortClosed(slaves_[ring->tail], ring->tail_port, PROCESSING_DIRECTION);
         }
         else
         {
             fetchReceivedTimes();
         }
         computePropagationDelay(now);
+        dc_ring_open_ = dc_ring_;
+        dc_ring_locator_ = RingCutLocator();
         if (ring)
         {
+            dc_ring_ = true;
+            // From the bus tree of the ring opened at its tail, and the ends this measurement closed.
+            std::unordered_map<uint16_t, TopologyLink> topology;
+            for (std::size_t i = 0; i < slaves_.size(); ++i)
+            {
+                DcPassTiming const& timing = dc_forward_[i];
+                topology[slaves_[i].address] = TopologyLink{slaves_[timing.parent].address, timing.parent_port,
+                                                            timing.entry, timing.ambiguous};
+            }
+            SlavePort const head{slaves_[ring->head].address, ring->head_port};
+            SlavePort const tail{slaves_[ring->tail].address, ring->tail_port};
+            dc_ring_locator_ = RingCutLocator(slaves_, topology, head, tail);
             fetchDL(); // the delays were computed on the opened ring, the bus runs on the closed one
         }
+        dc_delay_target_.clear();
+        for (auto const& slave : slaves_)
+        {
+            dc_delay_target_.push_back(slave.delay);
+        }
+        dc_delay_written_ = dc_delay_target_;
+        dc_scratch_delays_.reserve(slaves_.size());
+        dc_scratch_tail_.reserve(slaves_.size());
+        dc_scratch_relayed_.reserve(slaves_.size());
+        dc_delay_attempts_.assign(slaves_.size(), 0);
+        dc_delay_cursor_ = 0;
+        dc_delay_sent_ = dc_delay_target_;
         applyMasterTime();
 
         //------------------ Static drift compensation ------------------//
@@ -174,7 +232,7 @@ namespace kickcat
         //    once the speed counter start (0x0930) is rewritten, which resets the filters.
         uint16_t filter_settings = 0x0c00;
         broadcastWrite(reg::DC_TIME_FILTER, &filter_settings, sizeof(filter_settings));
-        uint16_t reset = 0x1000;
+        uint16_t reset = SPEED_COUNTER_START;
         broadcastWrite(reg::DC_SPEED_CNT_START, &reset, sizeof(uint16_t));
 
         // 2. Send multiple FRMW drift compensation frames (15000 from the doc)
@@ -259,9 +317,15 @@ namespace kickcat
 
     void Bus::fetchReceivedTimes()
     {
-        // ET1200 only: the mode must match the port the frame enters first, port 0 here (ESC datasheet sec. II 2.15.2.9).
-        uint8_t processing_direction = 0;
-        broadcastWrite(reg::DC_RECEIVE_TIME_LATCH_MODE, &processing_direction, sizeof(processing_direction));
+        latchReceivedTimes(PROCESSING_DIRECTION);
+    }
+
+
+    void Bus::latchReceivedTimes(uint8_t latch_mode)
+    {
+        // ET1200 only: the mode must match the port the frame enters first (ESC datasheet sec. II 2.15.2.9). One mode
+        // for every slave, as sec. I 9.1.2.1 prescribes: an ET1200 entered through port 1-3 latches the wrong frame.
+        broadcastWrite(reg::DC_RECEIVE_TIME_LATCH_MODE, &latch_mode, sizeof(latch_mode));
 
         uint8_t dummy = 0;
         broadcastWrite(reg::DC_RECEIVED_TIME, &dummy, 1);
@@ -337,7 +401,7 @@ namespace kickcat
     }
 
 
-    void Bus::fetchReceivedTimesWithPortClosed(Slave& slave, uint8_t port)
+    void Bus::fetchReceivedTimesWithPortClosed(Slave& slave, uint8_t port, uint8_t latch_mode)
     {
         uint16_t control = 0;
         readRegister(*link_, slave.address, reg::ESC_DL_CONTROL, control);
@@ -384,7 +448,7 @@ namespace kickcat
         {
             writeRegister(*link_, slave.address, reg::ESC_DL_CONTROL, closed);
             settle();
-            fetchReceivedTimes();
+            latchReceivedTimes(latch_mode);
             fetchDL();
         }
         catch (...)
@@ -435,6 +499,7 @@ namespace kickcat
             index[slaves_[i].address] = i;
         }
 
+        RingPorts ports{0, 0, 0, 0};
         std::vector<uint8_t> wired(slaves_.size(), 0);
         int roots = 0;
         for (std::size_t i = 0; i < slaves_.size(); ++i)
@@ -443,6 +508,8 @@ namespace kickcat
             wired[i] = static_cast<uint8_t>(wired[i] | (1 << link.entry_port));
             if (link.parent == slaves_[i].address)
             {
+                ports.head = i;
+                ports.head_port = link.entry_port;
                 ++roots;
             }
             else
@@ -453,7 +520,6 @@ namespace kickcat
         }
 
         // The ring closes on the only open port that leads to no slave.
-        RingPorts ports{0, 0};
         int free_ports = 0;
         for (std::size_t i = 0; i < slaves_.size(); ++i)
         {
@@ -477,6 +543,49 @@ namespace kickcat
     }
 
 
+    void Bus::measureRing(std::size_t head, uint8_t head_port)
+    {
+        // Ring opened at the head: a line fed from the redundancy port, measured in forwarding direction
+        // (ESC datasheet sec. I 9.1.2.1).
+        fetchReceivedTimesWithPortClosed(slaves_[head], head_port, FORWARDING_DIRECTION);
+        auto timings = timeReceivedTimes(slaves_);
+        if (not timings)
+        {
+            throw Error{toString(static_cast<TopologyError>(timings.error().value()))};
+        }
+        dc_reverse_ = std::move(*timings);
+
+        // The head went through the loop a cut slave takes on a break: entered on port 1, port 0 closed. Without its
+        // timing the EPU passage is taken right behind port 0, as when it is open.
+        dc_closed_loop_ = 0ns;
+        DcPassTiming const& loop = dc_reverse_[head];
+        if ((head_port == 0) and loop.timed)
+        {
+            dc_closed_loop_ = loop.epu - loop.port_time[loop.previousOpenPort(0)];
+        }
+    }
+
+
+    uint8_t Bus::DcPassTiming::previousOpenPort(uint8_t port) const
+    {
+        uint8_t const start = portOrderIndex(entry);
+        uint8_t previous = entry;
+        for (uint8_t k = 1; k < 4; ++k)
+        {
+            uint8_t const next = PORT_ORDER[(start + k) % 4];
+            if (next == port)
+            {
+                break;
+            }
+            if (open & (1 << next))
+            {
+                previous = next;
+            }
+        }
+        return previous;
+    }
+
+
     namespace
     {
         // Frame walk over the bus tree, timing each DC slave's EPU passage from the entry of its segment
@@ -489,6 +598,7 @@ namespace kickcat
                 , entry_(slaves.size(), 0)
                 , children_(slaves.size())
                 , epu_(slaves.size(), 0ns)
+                , entry_time_(slaves.size(), 0ns)
                 , segment_(slaves.size(), NOT_TIMED)
             {
                 std::unordered_map<uint16_t, std::size_t> index;
@@ -529,6 +639,12 @@ namespace kickcat
             nanoseconds epu(std::size_t i) const
             {
                 return epu_[i];
+            }
+
+            // Walk time the frame enters the slave.
+            nanoseconds entry(std::size_t i) const
+            {
+                return entry_time_[i];
             }
 
             // The segment of a timed slave starts with the frame entering a master port.
@@ -573,6 +689,7 @@ namespace kickcat
                 uint32_t const ecat = static_cast<uint32_t>(slave.dc_ecat_received_time.count());
                 uint32_t const in   = static_cast<uint32_t>(slave.dc_received_time[entry].count());
                 epu_[node] = entry_time + nanoseconds(static_cast<uint32_t>(ecat - in));
+                entry_time_[node] = entry_time;
                 segment_[node] = segment;
 
                 for (auto const& [port, child] : children_[node])
@@ -602,6 +719,7 @@ namespace kickcat
             std::vector<std::vector<std::pair<uint8_t, std::size_t>>> children_;
             std::vector<std::size_t> roots_;
             std::vector<nanoseconds> epu_;
+            std::vector<nanoseconds> entry_time_;
             std::vector<std::size_t> segment_;
             std::vector<bool> from_master_;
             std::size_t segments_{0};
@@ -617,14 +735,23 @@ namespace kickcat
         }
         FrameWalk walk(slaves, *topology);
 
+        std::unordered_map<uint16_t, std::size_t> index;
+        for (std::size_t i = 0; i < slaves.size(); ++i)
+        {
+            index[slaves[i].address] = i;
+        }
+
         std::vector<DcPassTiming> timings(slaves.size());
         for (std::size_t i = 0; i < slaves.size(); ++i)
         {
             Slave const& slave = slaves[i];
             TopologyLink const& link = topology->at(slave.address);
             DcPassTiming& timing = timings[i];
+            timing.parent = index.at(link.parent);
+            timing.parent_port = link.parent_port;
             timing.entry = link.entry_port;
             timing.ambiguous = link.ambiguous;
+            timing.open = slave.openPorts();
             timing.segment = walk.segment(i);
             timing.timed = (timing.segment != FrameWalk::NOT_TIMED);
             if (not timing.timed)
@@ -633,6 +760,13 @@ namespace kickcat
             }
             timing.from_master = walk.fromMaster(i);
             timing.epu = walk.epu(i);
+            for (uint8_t port = 0; port < 4; ++port)
+            {
+                if (timing.open & (1 << port))
+                {
+                    timing.port_time[port] = walk.entry(i) + slave.receiveDelta(timing.entry, port);
+                }
+            }
         }
         return timings;
     }
@@ -699,6 +833,7 @@ namespace kickcat
         std::vector<bool> timed;
         std::vector<bool> relayed_slaves;
         dc_prefill_shift_ = delaysFromReference(slaves_, dc_forward_, reference, delays, timed, relayed_slaves);
+        dc_prefill_shift_target_ = dc_prefill_shift_;
 
         int relayed = 0;
         for (std::size_t i = 0; i < slaves_.size(); ++i)
@@ -726,7 +861,8 @@ namespace kickcat
                 ++relayed;
             }
         }
-        if (relayed > 0)
+        dc_ring_ = (relayed > 0);
+        if (dc_ring_)
         {
             dc_warning("Ring open at DC initialization: the delays of %d DC slaves fed by the redundancy port stay "
                        "relative to it until DC is enabled on the closed ring\n", relayed);
@@ -822,6 +958,19 @@ namespace kickcat
                 return DatagramState::INVALID_WKC;
             }
 
+            // Each copy counts the slaves it passed: their split tells where a broken ring is cut.
+            int32_t from_nominal = link_->nominalCopyWkc();
+            if (from_nominal < 0)
+            {
+                from_nominal = 0;
+            }
+            if (link_->isRingClosed())
+            {
+                dc_ring_count_ = wkc;
+            }
+            dc_ring_split_ = {static_cast<uint16_t>(from_nominal), static_cast<uint16_t>(wkc - from_nominal)};
+            dc_ring_split_fresh_ = true;
+
             // Writers count in the wkc too: the payload coming back as sent means no copy passed the reference (or,
             // rarely, that the prediction was exact: one sample coasted).
             uint64_t read = 0;
@@ -841,10 +990,271 @@ namespace kickcat
         static_assert(sizeof(capture_ref) <= 2 * sizeof(void*), "kept within std::function's inline storage: no allocation per cycle");
         link_->addDatagram(Command::FRMW, createAddress(dc_slave_->address, reg::DC_SYSTEM_TIME), &raw_now, sizeof(uint64_t), capture_ref, error);
 
+        // After the FRMW: break handling only takes the datagram slots left.
+        updateRingDelays();
+
         // Age of the drift timestamp when the caller flushes the datagrams: the payload
         // is already this stale when it leaves the master (live ripple investigation).
         // Compile-gated, argument not evaluated when DEBUG_DC_INFO is off.
         dc_info("DC drift timestamp age: %" PRId64 " ns\n", (since_ecat_epoch() - now).count());
+    }
+
+
+    void Bus::updateRingDelays()
+    {
+        if (not dc_ring_)
+        {
+            return;
+        }
+
+        ++dc_ring_cycle_;
+        watchRing();
+        int budget = std::min(RING_DATAGRAMS_PER_CYCLE, link_->freeDatagramSlots());
+        writeRingDelays(budget);
+    }
+
+
+    void Bus::watchRing()
+    {
+        if (link_->isRingClosed())
+        {
+            dc_ring_split_fresh_ = false;
+            if (dc_ring_open_)
+            {
+                // Healed: back to the delays measured on the closed ring. Without them (ring open at enableDC()), the
+                // closed ring needs a port closed to be measured, which is enableDC()'s job: the delays stay.
+                dc_ring_open_ = false;
+                if (dc_reverse_.empty())
+                {
+                    dc_warning("Redundancy ring closed: DC delays measured on the open ring until enableDC() runs again\n");
+                }
+                else
+                {
+                    for (std::size_t i = 0; i < slaves_.size(); ++i)
+                    {
+                        dc_delay_target_[i] = slaves_[i].delay;
+                    }
+                }
+                dc_prefill_shift_target_ = 0ns;
+                dc_delay_attempts_.assign(slaves_.size(), 0);
+                dc_delays_pending_ = true;
+            }
+            return;
+        }
+
+        if (not dc_ring_split_fresh_)
+        {
+            return;
+        }
+        dc_ring_split_fresh_ = false;
+        RingSplit const split = dc_ring_split_;
+        RingSplit const previous = dc_ring_split_previous_;
+        dc_ring_split_previous_ = split;
+        if (dc_ring_open_ and (split == dc_ring_split_applied_))
+        {
+            return;
+        }
+
+        // A split that does not add up to the closed ring count comes from a lost copy, or from slaves gone: only
+        // the latter shows twice in a row.
+        bool const adds_up = (split.from_nominal + split.from_redundancy) == dc_ring_count_;
+        if ((not adds_up) and (split != previous))
+        {
+            return;
+        }
+
+        dc_ring_open_ = true;
+        dc_ring_split_applied_ = split;
+        if (adds_up)
+        {
+            auto const cut = dc_ring_locator_.locate(split.from_nominal, split.from_redundancy);
+            if (cut)
+            {
+                applyRingCut(*cut);
+            }
+            else
+            {
+                dc_warning("Redundancy ring break: cut not located (%s), delays left unchanged\n",
+                           toString(static_cast<RingCutError>(cut.error().value())));
+            }
+        }
+    }
+
+
+    void Bus::applyRingCut(std::size_t cut)
+    {
+        std::size_t const n = slaves_.size();
+
+        std::vector<bool>& tail = dc_scratch_tail_;
+        tail.assign(n, false);
+        if (cut < n)
+        {
+            for (std::size_t i = 0; i < n; ++i)
+            {
+                std::size_t j = i;
+                while ((j != cut) and (dc_forward_[j].parent != j))
+                {
+                    j = dc_forward_[j].parent;
+                }
+                tail[i] = (j == cut);
+            }
+        }
+
+        // The branch cut off on each side: behind port hq of hx from the nominal port, behind port tq of tx from the
+        // redundancy port. The measurements already had the master cables open.
+        std::size_t hx = n;
+        uint8_t hq = 0;
+        std::size_t tx = n;
+        uint8_t tq = 0;
+        if ((cut < n) and (dc_forward_[cut].parent != cut))
+        {
+            hx = dc_forward_[cut].parent;
+            hq = dc_forward_[cut].parent_port;
+            tx = cut;
+            tq = dc_forward_[cut].entry;
+            if ((dc_reverse_[hx].parent != tx) or (dc_reverse_[hx].parent_port != tq))
+            {
+                dc_warning("Redundancy ring break off the ring path: no precomputed delays\n");
+                return;
+            }
+        }
+
+        // EPU passage once the branch behind port q of slave x is cut off: the slaves after it no longer wait for the
+        // frame to come back, and a cut port 0 loops the frame straight into the EPU of x.
+        auto epu = [this, n](std::vector<DcPassTiming> const& pass, std::size_t x, uint8_t q, std::size_t j)
+        {
+            if (x == n)
+            {
+                return pass[j].epu;
+            }
+            DcPassTiming const& at = pass[x];
+            nanoseconds const depart = at.port_time[at.previousOpenPort(q)];
+            nanoseconds const back = at.port_time[q];
+            if ((j == x) and (q == 0))
+            {
+                return depart + dc_closed_loop_;
+            }
+            if (pass[j].epu >= back)
+            {
+                return pass[j].epu - (back - depart);
+            }
+            return pass[j].epu;
+        };
+        auto timed = [n](std::vector<DcPassTiming> const& pass, std::size_t x, std::size_t j)
+        {
+            return pass[j].timed and pass[j].from_master and ((x == n) or pass[x].timed);
+        };
+        auto passage = [&](std::size_t j)
+        {
+            if (tail[j])
+            {
+                return epu(dc_reverse_, tx, tq, j);
+            }
+            return epu(dc_forward_, hx, hq, j);
+        };
+        auto timedOnItsSide = [&](std::size_t j)
+        {
+            if (tail[j])
+            {
+                return timed(dc_reverse_, tx, j);
+            }
+            return timed(dc_forward_, hx, j);
+        };
+
+        std::size_t const reference = referenceIndex();
+        if (not timedOnItsSide(reference))
+        {
+            dc_warning("Redundancy ring break: reference clock untimed on its side, no precomputed delays\n");
+            return;
+        }
+        nanoseconds const origin = passage(reference);
+
+        std::vector<nanoseconds>& delays = dc_scratch_delays_;
+        delays.assign(dc_delay_target_.begin(), dc_delay_target_.end());
+        std::vector<bool>& relayed = dc_scratch_relayed_;
+        relayed.assign(n, false);
+        for (std::size_t i = 0; i < n; ++i)
+        {
+            if (slaves_[i].isDCSupport() and timedOnItsSide(i))
+            {
+                delays[i] = passage(i) - origin;
+                relayed[i] = (tail[i] != tail[reference]);
+            }
+        }
+        dc_prefill_shift_target_ = shiftRelayedDelays(delays, relayed);
+        dc_delay_target_.assign(delays.begin(), delays.end());
+        dc_delay_attempts_.assign(n, 0);
+        dc_delays_pending_ = true;
+    }
+
+
+    void Bus::writeRingDelays(int& budget)
+    {
+        if (not dc_delays_pending_)
+        {
+            // The relayed time moves with the delays of the slaves reading it, once they hold them.
+            dc_prefill_shift_ = dc_prefill_shift_target_;
+            return;
+        }
+
+        // Round robin from the slave after the last one written, so that slow slaves cannot hold the budget.
+        std::size_t const n = slaves_.size();
+        bool pending = false;
+        std::size_t next = dc_delay_cursor_;
+        for (std::size_t k = 0; k < n; ++k)
+        {
+            std::size_t const i = (dc_delay_cursor_ + k) % n;
+            if ((not slaves_[i].isDCSupport()) or (dc_delay_target_[i] == dc_delay_written_[i]))
+            {
+                continue;
+            }
+            pending = true;
+            if ((dc_delay_attempts_[i] >= RING_WRITE_ATTEMPTS) and ((dc_ring_cycle_ % RING_WRITE_BACKOFF) != 0))
+            {
+                continue;
+            }
+            if (budget == 0)
+            {
+                continue;
+            }
+            --budget;
+            next = (i + 1) % n;
+
+            if (dc_delay_attempts_[i] < RING_WRITE_ATTEMPTS)
+            {
+                ++dc_delay_attempts_[i];
+                if (dc_delay_attempts_[i] == RING_WRITE_ATTEMPTS)
+                {
+                    dc_error("DC slave %d: delay not acknowledged, written again every %u cycles\n", slaves_[i].address,
+                             RING_WRITE_BACKOFF);
+                }
+            }
+
+            // The register content is unknown from the first write until its acknowledgement: it may have been applied.
+            dc_delay_sent_[i] = dc_delay_target_[i];
+            dc_delay_written_[i] = nanoseconds::min();
+            auto process = [this, i](DatagramHeader const*, uint8_t const*, uint16_t wkc)
+            {
+                if (wkc != 1)
+                {
+                    return DatagramState::INVALID_WKC;
+                }
+                dc_delay_written_[i] = dc_delay_sent_[i];
+                return DatagramState::OK;
+            };
+
+            // One write from the delay to the speed counter start, in address order: the delay, then the reset of the
+            // loop filters ESC datasheet sec. II 2.15.2.3 asks for after it. The system time difference in between
+            // is read-only.
+            DelayWrite write{};
+            write.delay = static_cast<uint32_t>(dc_delay_sent_[i].count());
+            write.speed_counter_start = SPEED_COUNTER_START;
+            static_assert(sizeof(process) <= 2 * sizeof(void*), "kept within std::function's inline storage");
+            link_->addDatagram(Command::FPWR, createAddress(slaves_[i].address, reg::DC_SYSTEM_TIME_DELAY), &write,
+                               sizeof(write), process, ignored);
+        }
+        dc_delay_cursor_ = next;
+        dc_delays_pending_ = pending;
     }
 
 
