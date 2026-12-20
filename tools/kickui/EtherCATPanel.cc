@@ -120,8 +120,8 @@ namespace kickcat::kickui
         {
             seeded_ = seedFromReadback(device, true);
         }
-        ImGui::TextDisabled("Entries are written to the mapping object via SDO before\n"
-                            "Apply mapping. \"Read PDO mapping\" first to start from the\n"
+        ImGui::TextDisabled("Entries are written to the mapping object via SDO on the way\n"
+                            "to SAFE-OP. \"Read PDO mapping\" first to start from the\n"
                             "slave's current layout.");
         if (ImGui::SmallButton("Load read-back"))
         {
@@ -168,7 +168,7 @@ namespace kickcat::kickui
             ImGui::SeparatorText("Mapping");
             if (device.isConfigured())
             {
-                ImGui::TextColored(COLOR_GREEN, "Included: Apply mapping (toolbar) to operate");
+                ImGui::TextColored(COLOR_GREEN, "In the mapping: set the bus to SAFE-OP or OP to operate it");
                 ImGui::SameLine();
                 ImGui::BeginDisabled(session.isOperatingAny());
                 if (ImGui::Button("Remove")) { device.unconfigureSlave(); }
@@ -193,7 +193,7 @@ namespace kickcat::kickui
                     if (ImGui::Button("Include in mapping")) { device.includeSlave(); }
                     if (ImGui::IsItemHovered())
                     {
-                        ImGui::SetTooltip("Map this slave (via its SII PDO) when Apply mapping runs;\n"
+                        ImGui::SetTooltip("Map this slave (via its SII PDO) on the way to SAFE-OP;\n"
                                           "no DS402 control, just process-data exchange.");
                     }
                 }
