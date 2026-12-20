@@ -30,6 +30,12 @@ namespace kickcat::gui
 
         void setClearColor(ImVec4 const& color) { clear_color_ = color; }
         void setHostWindowFlags(ImGuiWindowFlags flags) { host_flags_ = flags; }
+        // Padding of the full-viewport host window; the style's window padding until set.
+        void setHostWindowPadding(ImVec2 const& padding)
+        {
+            host_padding_     = padding;
+            has_host_padding_ = true;
+        }
 
         // Built-in fixed-width font, for tabular/streaming numbers that must not
         // jitter as digits change (e.g. live PDO bytes). Null if unavailable.
@@ -46,6 +52,8 @@ namespace kickcat::gui
         float       scale_{1.0f};
         char const* glsl_version_{nullptr};
         ImVec4 clear_color_{0.10f, 0.10f, 0.14f, 1.00f};
+        ImVec2 host_padding_{0.0f, 0.0f};
+        bool   has_host_padding_{false};
         ImGuiWindowFlags host_flags_{ImGuiWindowFlags_NoTitleBar | ImGuiWindowFlags_NoResize |
                                      ImGuiWindowFlags_NoMove | ImGuiWindowFlags_NoCollapse |
                                      ImGuiWindowFlags_MenuBar | ImGuiWindowFlags_NoBringToFrontOnFocus};

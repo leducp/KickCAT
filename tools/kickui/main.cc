@@ -122,72 +122,13 @@ namespace kickcat::kickui
 #endif
         }
 
-        // Bottom status bar: connection state + unacknowledged bus events (red if
-        // any unacked event is severe). Its own window pinned to the viewport
-        // bottom, so it stays visible regardless of the host window's scrolling.
-        void renderStatusBar(float height)
-        {
-            ImGuiViewport const* vp = ImGui::GetMainViewport();
-            ImGui::SetNextWindowPos(ImVec2(vp->WorkPos.x, vp->WorkPos.y + vp->WorkSize.y - height));
-            ImGui::SetNextWindowSize(ImVec2(vp->WorkSize.x, height));
-            ImGuiWindowFlags const flags = ImGuiWindowFlags_NoTitleBar | ImGuiWindowFlags_NoResize
-                                         | ImGuiWindowFlags_NoMove | ImGuiWindowFlags_NoScrollbar
-                                         | ImGuiWindowFlags_NoSavedSettings
-                                         | ImGuiWindowFlags_NoFocusOnAppearing | ImGuiWindowFlags_NoNav;
-            ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(8.0f, 4.0f));
-            bool open = ImGui::Begin("##status_bar", nullptr, flags);
-            ImGui::PopStyleVar();
-            if (not open)
-            {
-                ImGui::End();
-                return;
-            }
-            if (session_.isConnected())
-            {
-                ImGui::TextColored(COLOR_GREEN, "\xe2\x97\x8f %s  (%d slaves)",
-                                   session_.interfaceName().c_str(),
-                                   static_cast<int>(session_.devices().size()));
-                if (bus_lost_)
-                {
-                    ImGui::SameLine();
-                    ImGui::TextColored(COLOR_YELLOW, "\xe2\x80\x94 bus not responding");
-                }
-            }
-            else if (session_.isConnecting())
-            {
-                ImGui::TextDisabled("\xe2\x97\x8f connecting...");
-            }
-            else
-            {
-                ImGui::TextDisabled("\xe2\x97\x8f disconnected");
-            }
-
-            size_t n = event_log_.unacked();
-            if (n > 0)
-            {
-                ImVec4 col = COLOR_YELLOW;
-                if (event_log_.unackedSevere()) { col = COLOR_RED; }
-                ImGui::SameLine(0.0f, 30.0f);
-                ImGui::TextColored(col, "\xe2\x9a\xa0 %zu bus event(s)", n);
-                ImGui::SameLine();
-                ImGui::TextDisabled("%s", event_log_.entries().back().text.c_str());
-                ImGui::SameLine();
-                if (ImGui::SmallButton("Ack"))
-                {
-                    event_log_.ackAll();
-                }
-                if (ImGui::IsItemHovered())
-                {
-                    ImGui::SetTooltip("Acknowledge all (details in the Diagnostics tab)");
-                }
-            }
-            ImGui::End();
-        }
-
         void render()
         {
             session_.update();
-            if (not session_.isConnected()) { bus_lost_ = false; }  // reset across reconnects
+            if (not session_.isConnected())
+            {
+                bus_lost_ = false;  // reset across reconnects
+            }
 
             // Map discovered (scan-order) slaves back to editor S# so all views
             // label a given slave identically -- only when this is our sim (tap)
@@ -204,44 +145,480 @@ namespace kickcat::kickui
             }
             event_log_.update(snap, session_.isConnected(), bus_lost_,
                               [this](int i) { return slaveLabel(i); });
+            selectDetectedInterface();
+
+#ifdef __linux__
+            // Drained every frame whatever the page, so the simulator's return ring never backs up.
+            reapSimulator();
+            pollSimulator();
+#endif
 
             renderMenuBar();
-
-            // Resizable two-pane split (drag the divider to widen the sidebar).
-            // Fill the window height minus the room kept for the status bar, else
-            // the panes collapse to content size.
-            float status_h = ImGui::GetFrameHeight() + 8.0f;   // matches the bar's 4px paddings
-            float body_h   = ImGui::GetContentRegionAvail().y - status_h;
-            if (body_h < 1.0f)
-            {
-                body_h = 1.0f;
-            }
-            if (ImGui::BeginTable("##layout", 2,
-                    ImGuiTableFlags_Resizable | ImGuiTableFlags_BordersInnerV,
-                    ImVec2(0.0f, body_h)))
-            {
-                ImGui::TableSetupColumn("##side", ImGuiTableColumnFlags_WidthFixed, px(300.0f));
-                ImGui::TableSetupColumn("##main", ImGuiTableColumnFlags_WidthStretch);
-                ImGui::TableNextRow();
-
-                ImGui::TableSetColumnIndex(0);
-                ImGui::BeginChild("##sidebar", ImVec2(0.0f, 0.0f), false);
-                renderSidebar();
-                ImGui::EndChild();
-
-                ImGui::TableSetColumnIndex(1);
-                ImGui::BeginChild("##content", ImVec2(0.0f, 0.0f), false);
-                renderContent();
-                ImGui::EndChild();
-
-                ImGui::EndTable();
-            }
-
-            renderStatusBar(status_h);
+            toolbar();
+            body();
+            statusBar();
             renderPrivilegeDialog();
         }
 
     private:
+        enum class Page
+        {
+            bus,
+            device,
+            clocks,
+            log,
+            simulator,
+        };
+
+        // Detection just finished: pre-select the first interface where an EtherCAT network
+        // answered (unless one is already chosen). Runs every frame, whatever the page.
+        void selectDetectedInterface()
+        {
+            if (session_.isDetecting() or not detect_was_running_)
+            {
+                return;
+            }
+            detect_was_running_ = false;
+            auto const& ifaces = session_.interfaces();
+            bool keep = (iface_index_ >= 0) and (iface_index_ < static_cast<int>(ifaces.size()))
+                    and (session_.detectResult(ifaces[iface_index_].name) > 0);
+            if (keep)
+            {
+                return;
+            }
+            for (int i = 0; i < static_cast<int>(ifaces.size()); ++i)
+            {
+                if (session_.detectResult(ifaces[i].name) > 0)
+                {
+                    iface_index_ = i;
+                    return;
+                }
+            }
+        }
+
+        int slaveCount()
+        {
+            return static_cast<int>(session_.devices().size());
+        }
+
+        std::string slaveCountText()
+        {
+            int const count = slaveCount();
+            char const* plural = "s";
+            if (count == 1)
+            {
+                plural = "";
+            }
+            return std::to_string(count) + " slave" + plural;
+        }
+
+        // The pages that show bus content fall back to the connect page while there is no bus.
+        bool showingConnect() const
+        {
+            bool const needs_bus = (page_ != Page::log) and (page_ != Page::simulator);
+            return needs_bus and not session_.isConnected();
+        }
+
+        void verticalSeparator()
+        {
+            ImVec2 const at = ImGui::GetCursorScreenPos();
+            float const height = ImGui::GetFrameHeight();
+            ImGui::GetWindowDrawList()->AddLine(ImVec2(at.x + px(4.0f), at.y), ImVec2(at.x + px(4.0f), at.y + height), color::LINE);
+            ImGui::Dummy(ImVec2(px(8.0f), height));
+        }
+
+        void toolbar()
+        {
+            ImGui::PushStyleColor(ImGuiCol_ChildBg, color::PANEL2);
+            ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(px(10.0f), px(8.0f)));
+            float const height = ImGui::GetFrameHeight() + px(16.0f);
+            ImGui::BeginChild("##toolbar", ImVec2(0.0f, height), ImGuiChildFlags_AlwaysUseWindowPadding,
+                              ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoScrollWithMouse);
+            ImGui::PopStyleVar();
+            ImGui::PopStyleColor();
+            busChip();
+            if (session_.isConnected())
+            {
+                ImGui::SameLine();
+                if (button("Disconnect"))
+                {
+                    session_.disconnect();
+                }
+                ImGui::SameLine();
+                verticalSeparator();
+                ImGui::SameLine();
+                operationControls();
+            }
+            ImGui::EndChild();
+        }
+
+        void busChip()
+        {
+            Tone tone = Tone::idle;
+            std::string name = "No bus";
+            std::string where;
+            std::string state = "Not connected";
+            char const* tip = "Choose an interface and connect";
+            if (session_.isConnecting())
+            {
+                tone  = Tone::busy;
+                name  = session_.interfaceName();
+                state = "Connecting";
+            }
+            else if (session_.isConnected())
+            {
+                tone  = Tone::ok;
+                name  = session_.interfaceName();
+                where = slaveCountText();
+                state = "Connected";
+                tip   = "Open the bus topology";
+                if (session_.isOperatingAny())
+                {
+                    state = "Operating";
+                }
+                if (bus_lost_)
+                {
+                    tone  = Tone::warn;
+                    state = "Bus not responding";
+                }
+            }
+
+            float const padding  = px(10.0f);
+            float const gap      = px(8.0f);
+            float const dot_size = px(9.0f);
+            float width = padding + dot_size + gap + ImGui::CalcTextSize(name.c_str()).x + gap + ImGui::CalcTextSize(state.c_str()).x + padding;
+            if (not where.empty())
+            {
+                width += gap + ImGui::CalcTextSize(where.c_str()).x;
+            }
+            ImVec2 const size(width, ImGui::GetFrameHeight());
+            ImVec2 const at = ImGui::GetCursorScreenPos();
+            if (ImGui::InvisibleButton("##bus_chip", size, ImGuiButtonFlags_EnableNav))
+            {
+                page_ = Page::bus;
+            }
+            ImGui::SetItemTooltip("%s", tip);
+            ImU32 border = color::LINE;
+            if (ImGui::IsItemHovered())
+            {
+                border = IM_COL32(71, 80, 90, 255);
+            }
+            ImDrawList* drawing = ImGui::GetWindowDrawList();
+            ImVec2 const end(at.x + size.x, at.y + size.y);
+            drawing->AddRectFilled(at, end, color::PANEL3, px(6.0f));
+            drawing->AddRect(at, end, border, px(6.0f));
+            float const middle = at.y + size.y / 2.0f;
+            float x = at.x + padding;
+            drawing->AddCircleFilled(ImVec2(x + dot_size / 2.0f, middle), dot_size / 2.0f, toneColor(tone));
+            x += dot_size + gap;
+            float const text_y = middle - ImGui::GetTextLineHeight() / 2.0f;
+            drawing->AddText(ImVec2(x, text_y), color::INK, name.c_str());
+            x += ImGui::CalcTextSize(name.c_str()).x + gap;
+            if (not where.empty())
+            {
+                drawing->AddText(ImVec2(x, text_y), color::MUTED, where.c_str());
+                x += ImGui::CalcTextSize(where.c_str()).x + gap;
+            }
+            drawing->AddText(ImVec2(x, text_y), color::MUTED, state.c_str());
+        }
+
+        // Bus-level operation: the PDO mapping is built ONCE (at PRE-OP) over every
+        // slave marked "Include in mapping", then the cyclic loop runs continuously.
+        // To change the mapped set, drop back to PRE-OP and re-apply.
+        void operationControls()
+        {
+            if (session_.isOperatingAny())
+            {
+                ImGui::AlignTextToFramePadding();
+                dot(Tone::ok);
+                ImGui::SameLine();
+                ImGui::TextUnformatted("Operating, mapping applied");
+                ImGui::SameLine();
+                if (button("Back to PRE-OP (all)", Look::plain, nullptr,
+                           "Stop the cyclic loop and return the whole bus to PRE-OP\n"
+                           "so the mapped set can be changed and re-applied."))
+                {
+                    session_.backToPreOp();
+                }
+                return;
+            }
+
+            // Map every mappable slave (DS402 drives get their motor config,
+            // generic slaves a plain include), map, and run -- in one click.
+            if (button("All slaves to OP", Look::go, nullptr,
+                       "Include every mappable slave, map them, and drive the\n"
+                       "whole bus to OPERATIONAL in one step.\n"
+                       "Generic slaves reach OP; DS402 drives stop at SAFE-OP."))
+            {
+                for (auto& d : session_.devices())
+                {
+                    if (d.isConfigured() or not (d.has_coe or d.sii_pdo))
+                    {
+                        continue;
+                    }
+                    if (d.isMotor())
+                    {
+                        d.configureSlave(defaultMotorConfig());
+                    }
+                    else
+                    {
+                        d.includeSlave();
+                    }
+                }
+                session_.applyMapping();
+            }
+            ImGui::SameLine();
+            if (button("Apply mapping", Look::plain, nullptr,
+                       "Map only the slaves you ticked and start the cyclic loop.\n"
+                       "Generic slaves go to OP; DS402 drives stop at SAFE-OP."))
+            {
+                session_.applyMapping();
+            }
+        }
+
+        void body()
+        {
+            ImGui::SetCursorPosY(ImGui::GetCursorPosY() - ImGui::GetStyle().ItemSpacing.y);
+            float const status = ImGui::GetTextLineHeight() + px(10.0f);
+            float height = ImGui::GetContentRegionAvail().y - status;
+            if (height < 1.0f)
+            {
+                height = 1.0f;  // 0 would mean "fill the window" and eat the status bar
+            }
+            ImGui::BeginChild("##body", ImVec2(0.0f, height), ImGuiChildFlags_None,
+                              ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoScrollWithMouse);
+            rail();
+            ImGui::SameLine(0.0f, 0.0f);
+            slavePanel();
+            ImGui::SameLine(0.0f, 0.0f);
+            ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(px(16.0f), px(14.0f)));
+            ImGui::BeginChild("##centre", ImVec2(0.0f, 0.0f), ImGuiChildFlags_AlwaysUseWindowPadding);
+            ImGui::PopStyleVar();
+            centre();
+            ImGui::EndChild();
+            ImGui::EndChild();
+        }
+
+        void rail()
+        {
+            ImGui::PushStyleColor(ImGuiCol_ChildBg, color::BAR);
+            ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(px(6.0f), px(6.0f)));
+            ImGui::BeginChild("##rail", ImVec2(px(68.0f), 0.0f), ImGuiChildFlags_AlwaysUseWindowPadding,
+                              ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoScrollWithMouse);
+            ImGui::PopStyleVar();
+            ImGui::PopStyleColor();
+            char const* needs_bus = nullptr;
+            if (not session_.isConnected())
+            {
+                needs_bus = "Connect to a bus first";
+            }
+            bool const connect_shown = showingConnect();
+            Tone log_badge = Tone::idle;
+            if (event_log_.unacked() > 0)
+            {
+                log_badge = Tone::warn;
+                if (event_log_.unackedSevere())
+                {
+                    log_badge = Tone::bad;
+                }
+            }
+            if (railButton("Bus", Icon::bus, (page_ == Page::bus) or connect_shown, Tone::idle))
+            {
+                page_ = Page::bus;
+            }
+            if (railButton("Device", Icon::device, (page_ == Page::device) and not connect_shown, Tone::idle, needs_bus))
+            {
+                page_ = Page::device;
+            }
+            if (railButton("Clocks", Icon::clock, (page_ == Page::clocks) and not connect_shown, Tone::idle, needs_bus))
+            {
+                page_ = Page::clocks;
+            }
+            if (railButton("Log", Icon::log, page_ == Page::log, log_badge))
+            {
+                page_ = Page::log;
+            }
+#ifdef __linux__
+            float const bottom = ImGui::GetWindowHeight() - px(54.0f) - px(6.0f);
+            if (bottom > ImGui::GetCursorPosY())
+            {
+                ImGui::SetCursorPosY(bottom);
+            }
+            Tone sim_badge = Tone::idle;
+            if (sim_proc_.running())
+            {
+                sim_badge = Tone::ok;
+            }
+            if (railButton("Simulator", Icon::simulator, page_ == Page::simulator, sim_badge))
+            {
+                page_ = Page::simulator;
+            }
+#endif
+            ImGui::EndChild();
+        }
+
+        void slavePanel()
+        {
+            ImGui::PushStyleColor(ImGuiCol_ChildBg, color::PANEL);
+            ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(px(10.0f), px(10.0f)));
+            ImGui::BeginChild("##slave_panel", ImVec2(px(296.0f), 0.0f), ImGuiChildFlags_Borders | ImGuiChildFlags_AlwaysUseWindowPadding);
+            ImGui::PopStyleVar();
+            ImGui::PopStyleColor();
+            ImGui::AlignTextToFramePadding();
+            muted("SLAVES");
+            if (session_.isConnected())
+            {
+                ImGui::SameLine();
+                ImGui::Text("%d", slaveCount());
+            }
+            char const* rescan_reason = nullptr;
+            if (not session_.isConnected())
+            {
+                rescan_reason = "Connect to a bus first";
+            }
+            else if (session_.isConnecting())
+            {
+                rescan_reason = "Connecting";
+            }
+            ImGui::SameLine();
+            alignRight(ImGui::CalcTextSize("Rescan").x + px(14.0f));
+            if (smallButton("Rescan", Look::plain, rescan_reason, "Detect the slaves again on this interface"))
+            {
+                device_panels_.clear();
+                session_.rescan();
+            }
+            if (session_.isConnected())
+            {
+                renderSlaveList();
+            }
+            else
+            {
+                note("No bus yet. Pick an interface and connect.");
+            }
+            ImGui::EndChild();
+        }
+
+        void centre()
+        {
+            // After this frame's Disconnect/Rescan clicks: per-device panels must not survive into
+            // the next bus, where the same index can be another slave.
+            if (not session_.isConnected())
+            {
+                device_panels_.clear();
+            }
+            if (showingConnect())
+            {
+                connectPage();
+                return;
+            }
+            switch (page_)
+            {
+                case Page::bus:
+                {
+                    pageHeader("Bus topology", "What the master sees from each slave's port links.");
+                    TopologyView::SimHooks hooks;
+#ifdef __linux__
+                    hooks.running         = sim_proc_.running();
+                    hooks.broken_links    = &sim_proc_.brokenLinks();
+                    hooks.set_link_broken = [this](int a, int b, bool broken)
+                    {
+                        sim_proc_.setLinkBroken(a, b, broken);
+                    };
+#endif
+                    topo_view_.render(session_, scene_,
+                                      [this](int i) { return slaveLabel(i); }, bus_lost_, hooks);
+                    break;
+                }
+                case Page::device:
+                {
+                    renderDeviceDetail();
+                    break;
+                }
+                case Page::clocks:
+                {
+                    pageHeader("Distributed clocks", nullptr);
+                    renderDcPanel();
+                    break;
+                }
+                case Page::log:
+                {
+                    pageHeader("Log", "Bus events since connect, and the error counters of each slave.");
+                    renderDiagnostics(session_.snapshot());
+                    break;
+                }
+                case Page::simulator:
+                {
+#ifdef __linux__
+                    renderSimulator();
+#endif
+                    break;
+                }
+            }
+        }
+
+        // Connection state and unacknowledged bus events (red if any unacked event is severe).
+        void statusBar()
+        {
+            ImGui::SetCursorPosY(ImGui::GetCursorPosY() - ImGui::GetStyle().ItemSpacing.y);
+            ImGui::PushStyleColor(ImGuiCol_ChildBg, color::BAR);
+            ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(px(10.0f), px(5.0f)));
+            ImGui::BeginChild("##status", ImVec2(0.0f, 0.0f), ImGuiChildFlags_AlwaysUseWindowPadding,
+                              ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoScrollWithMouse);
+            ImGui::PopStyleVar();
+            ImGui::PopStyleColor();
+            Tone tone = Tone::idle;
+            std::string state = "Not connected";
+            if (session_.isConnecting())
+            {
+                tone  = Tone::busy;
+                state = "Connecting";
+            }
+            else if (session_.isConnected())
+            {
+                tone  = Tone::ok;
+                state = session_.interfaceName() + "  " + slaveCountText();
+                if (bus_lost_)
+                {
+                    tone = Tone::warn;
+                    state += ", bus not responding";
+                }
+            }
+            dot(tone);
+            ImGui::SameLine();
+            ImGui::TextUnformatted(state.c_str());
+
+            size_t const unacked = event_log_.unacked();
+            if (unacked > 0)
+            {
+                Tone events_tone = Tone::warn;
+                if (event_log_.unackedSevere())
+                {
+                    events_tone = Tone::bad;
+                }
+                char const* plural = "s";
+                if (unacked == 1)
+                {
+                    plural = "";
+                }
+                char events[48];
+                std::snprintf(events, sizeof(events), "%zu bus event%s", unacked, plural);
+                ImGui::SameLine(0.0f, px(24.0f));
+                if (pill(events, events_tone, true))
+                {
+                    page_ = Page::log;
+                }
+                ImGui::SetItemTooltip("Open the Log");
+                ImGui::SameLine();
+                if (smallButton("Ack", Look::plain, nullptr, "Acknowledge all (details in the Log)"))
+                {
+                    event_log_.ackAll();
+                }
+                ImGui::SameLine();
+                muted(event_log_.entries().back().text.c_str());
+            }
+            ImGui::EndChild();
+        }
+
         // Connection state lives in the status bar; the menu bar is the title.
         void renderMenuBar()
         {
@@ -353,10 +730,7 @@ namespace kickcat::kickui
 
         void renderSimulator()
         {
-            reapSimulator();
-            pollSimulator();
-            if (not ImGui::CollapsingHeader("Simulator (no hardware)")) { return; }
-            ImGui::TextDisabled("Spawns network_simulator on tap:server;\nthen connect with interface tap:client.");
+            pageHeader("Simulator", "An emulated bus with no hardware: launch it, then connect through the tap:client interface.");
 
             bool running = sim_proc_.running();
             // Frozen only while the sim is running (you can't reconfigure a live
@@ -524,25 +898,9 @@ namespace kickcat::kickui
             return esmColor(session_.slaveAlStatus(slave_index), bus_lost_);
         }
 
-        void renderSidebar()
+        void connectPage()
         {
-            // Reserve a fixed footer so the operation controls stay reachable.
-            float footer_h = 0.0f;
-            if (session_.isConnected())
-            {
-                // the pinned footer holds SeparatorText("Operation") + a status
-                // line + the Apply/Back button. 3 frame-heights under-reserved it (the
-                // theme's SeparatorText padding tips it over), so the button spilled past
-                // the window bottom and was unreachable. Reserve generously (~5 lines) so
-                // it always fits; extra slack just shrinks the slave-list scroll area.
-                footer_h = ImGui::GetFrameHeightWithSpacing() * 5.0f;
-            }
-            ImGui::BeginChild("##sidebar_scroll", ImVec2(0.0f, -footer_h), false);
-
-            ImGui::SeparatorText("Connection");
-#ifdef __linux__
-            renderSimulator();
-#endif
+            pageHeader("Connect to a bus", "Pick the network interface of the EtherCAT bus. Detect probes each interface for an EtherCAT network.");
 
             // The simulator pseudo-interface "tap:client" shows its friendly
             // description instead of the raw connection string. Probed interfaces
@@ -566,23 +924,25 @@ namespace kickcat::kickui
                     {
                         plural = "";
                     }
-                    label += "  \xe2\x80\x94 EtherCAT: " + std::to_string(found) + " slave" + plural;
+                    label += ", EtherCAT: " + std::to_string(found) + " slave" + plural;
                 }
                 else if (found == 0)
                 {
-                    label += "  \xe2\x80\x94 no EtherCAT";
+                    label += ", no EtherCAT";
                 }
                 return label;
             };
 
             auto const& ifaces = session_.interfaces();
+            bool const has_iface = (iface_index_ >= 0) and (iface_index_ < static_cast<int>(ifaces.size()));
             std::string preview = "(no interface)";
-            if ((iface_index_ >= 0) and (iface_index_ < static_cast<int>(ifaces.size())))
+            if (has_iface)
             {
                 preview = ifaceLabel(ifaces[iface_index_]);
             }
 
-            ImGui::SetNextItemWidth(-1.0f);
+            ImGui::Spacing();
+            row("Interface");
             if (ImGui::BeginCombo("##iface", preview.c_str()))
             {
                 for (int i = 0; i < static_cast<int>(ifaces.size()); ++i)
@@ -600,21 +960,39 @@ namespace kickcat::kickui
                 ImGui::EndCombo();
             }
 
-            ImGui::BeginDisabled(session_.isConnected() or session_.isConnecting());
-            ImGui::SetNextItemWidth(px(90.0f));
-            ImGui::InputInt("Bus cycle (ms)", &cycle_ms_);
+            ImGui::BeginDisabled(session_.isConnecting());
+            row("Bus cycle (ms)");
+            ImGui::SetNextItemWidth(px(120.0f));
+            ImGui::InputInt("##cycle", &cycle_ms_);
             if (cycle_ms_ < 1)
             {
                 cycle_ms_ = 1;
             }
-            ImGui::Checkbox("DC sync (SYNC0)", &dc_enable_);
+            row("Distributed clocks");
+            ImGui::Checkbox("Sync slaves on SYNC0", &dc_enable_);
             ImGui::EndDisabled();
 
-            bool has_iface = (iface_index_ >= 0) and (iface_index_ < static_cast<int>(ifaces.size()));
-            bool can_connect = has_iface and not session_.isConnecting() and not session_.isConnected();
+            char const* connect_reason = nullptr;
+            if (not has_iface)
+            {
+                connect_reason = "No interface: refresh the list";
+            }
+            else if (session_.isConnecting())
+            {
+                connect_reason = "Connecting";
+            }
+            char const* probe_reason = nullptr;
+            if (session_.isConnecting())
+            {
+                probe_reason = "Connecting";
+            }
+            else if (session_.isDetecting())
+            {
+                probe_reason = "Detecting";
+            }
 
-            ImGui::BeginDisabled(not can_connect);
-            if (ImGui::Button("Connect"))
+            ImGui::Spacing();
+            if (button("Connect", Look::primary, connect_reason))
             {
                 session_.setDcConfig(dc_enable_, cycle_ms_);
                 // A redundant simulator (ring) exposes its second port on the
@@ -627,176 +1005,52 @@ namespace kickcat::kickui
                 session_.setRedundancy(redundant);
                 session_.connect(ifaces[iface_index_].name);
             }
-            ImGui::EndDisabled();
-
             ImGui::SameLine();
-            ImGui::BeginDisabled(not session_.isConnected());
-            if (ImGui::Button("Disconnect"))
+            char const* refresh_reason = nullptr;
+            if (session_.isConnecting())
             {
-                session_.disconnect();
+                refresh_reason = "Connecting";
             }
-            ImGui::EndDisabled();
-
-            ImGui::SameLine();
-            ImGui::BeginDisabled(session_.isConnecting());
-            if (ImGui::Button("Refresh"))
+            if (button("Refresh", Look::plain, refresh_reason, "List the network interfaces again"))
             {
                 session_.refreshInterfaces();
             }
-            ImGui::EndDisabled();
-            if (ImGui::IsItemHovered())
-            {
-                ImGui::SetTooltip("Re-list available network interfaces");
-            }
-
             ImGui::SameLine();
-            ImGui::BeginDisabled(session_.isConnected() or session_.isConnecting() or session_.isDetecting());
-            if (ImGui::Button("Detect"))
+            if (button("Detect", Look::plain, probe_reason,
+                       "Probe each interface for an EtherCAT network\n"
+                       "(broadcast read; the answer count is the number of slaves)"))
             {
                 session_.detectNetworks();
                 detect_was_running_ = true;
             }
-            ImGui::EndDisabled();
-            if (ImGui::IsItemHovered())
-            {
-                ImGui::SetTooltip("Probe each interface for an EtherCAT network\n(broadcast read; the answer count is the number of slaves)");
-            }
 
             if (session_.isDetecting())
             {
-                ImGui::TextDisabled("\xe2\x97\x8f detecting...");
+                ImGui::SameLine();
+                ImGui::AlignTextToFramePadding();
+                muted("Detecting...");
             }
             else
             {
-                if (detect_was_running_)
-                {
-                    // Detection just finished: pre-select the first interface where
-                    // an EtherCAT network answered (unless one is already chosen).
-                    detect_was_running_ = false;
-                    bool keep = (iface_index_ >= 0) and (iface_index_ < static_cast<int>(ifaces.size()))
-                            and (session_.detectResult(ifaces[iface_index_].name) > 0);
-                    if (not keep)
-                    {
-                        for (int i = 0; i < static_cast<int>(ifaces.size()); ++i)
-                        {
-                            if (session_.detectResult(ifaces[i].name) > 0)
-                            {
-                                iface_index_ = i;
-                                break;
-                            }
-                        }
-                    }
-                }
                 std::string detect_status = session_.detectStatus();
                 if (not detect_status.empty())
                 {
-                    ImGui::TextDisabled("%s", detect_status.c_str());
+                    note(detect_status.c_str());
                 }
             }
 
-            if (session_.isConnected())
-            {
-                ImGui::TextColored(COLOR_GREEN, "\xe2\x97\x8f connected");
-                if (bus_lost_)
-                {
-                    ImGui::TextColored(COLOR_YELLOW, "bus not responding (simulator stopped?)");
-                }
-            }
-            else if (session_.isConnecting())
-            {
-                ImGui::TextDisabled("\xe2\x97\x8f connecting...");
-            }
-            else
-            {
-                ImGui::TextDisabled("\xe2\x97\x8f disconnected");
-            }
-
+            ImGui::Spacing();
             std::string status = session_.status();
             if (not status.empty())
             {
-                ImGui::TextWrapped("%s", status.c_str());
+                note(status.c_str());
             }
             std::string conn_error = session_.error();
             if (not conn_error.empty())
             {
-                ImGui::PushStyleColor(ImGuiCol_Text, COLOR_RED);
-                ImGui::TextWrapped("%s", conn_error.c_str());
-                ImGui::PopStyleColor();
-            }
-
-            ImGui::SeparatorText("Slaves");
-            ImGui::BeginDisabled(not session_.isConnected() or session_.isConnecting());
-            if (ImGui::Button("Rescan bus"))
-            {
-                session_.rescan();
-            }
-            ImGui::EndDisabled();
-            if (ImGui::IsItemHovered())
-            {
-                ImGui::SetTooltip("Re-detect slaves on the current interface");
-            }
-            renderSlaveList();
-
-            ImGui::EndChild();
-
-            // Pinned footer: always visible, outside the scrolling region above.
-            if (session_.isConnected())
-            {
-                renderOperationControls();
-            }
-        }
-
-        // Bus-level operation: the PDO mapping is built ONCE (at PRE-OP) over every
-        // drive marked "Include in mapping", then the cyclic loop runs continuously.
-        // To change the mapped set, drop back to PRE-OP and re-apply.
-        void renderOperationControls()
-        {
-            ImGui::SeparatorText("Operation");
-            bool operating = session_.isOperatingAny();
-            if (operating)
-            {
-                ImGui::TextColored(COLOR_GREEN, "\xe2\x97\x8f operating (mapping applied)");
-                if (ImGui::Button("Back to PRE-OP (all)"))
-                {
-                    session_.backToPreOp();
-                }
-                if (ImGui::IsItemHovered())
-                {
-                    ImGui::SetTooltip("Stop the cyclic loop and return the whole bus to PRE-OP\n"
-                                      "so the mapped set can be changed and re-applied.");
-                }
-            }
-            else
-            {
-                ImGui::TextDisabled("PRE-OP \xe2\x80\x94 include drives, then apply the mapping");
-                // Map every mappable slave (DS402 drives get their motor config,
-                // generic slaves a plain include), map, and run -- in one click.
-                if (ImGui::Button("All slaves \xe2\x86\x92 OP"))
-                {
-                    for (auto& d : session_.devices())
-                    {
-                        if (d.isConfigured() or not (d.has_coe or d.sii_pdo)) { continue; }
-                        if (d.isMotor()) { d.configureSlave(defaultMotorConfig()); }
-                        else             { d.includeSlave(); }
-                    }
-                    session_.applyMapping();
-                }
-                if (ImGui::IsItemHovered())
-                {
-                    ImGui::SetTooltip("Include every mappable slave, map them, and drive the\n"
-                                      "whole bus to OPERATIONAL in one step.\n"
-                                      "Generic slaves reach OP; DS402 drives stop at SAFE-OP.");
-                }
-                ImGui::SameLine();
-                if (ImGui::Button("Apply mapping"))
-                {
-                    session_.applyMapping();
-                }
-                if (ImGui::IsItemHovered())
-                {
-                    ImGui::SetTooltip("Map only the slaves you ticked and start the cyclic loop.\n"
-                                      "Generic slaves go to OP; DS402 drives stop at SAFE-OP.");
-                }
+                beginBox(Tone::bad);
+                ImGui::TextUnformatted(conn_error.c_str());
+                endBox();
             }
         }
 
@@ -805,32 +1059,33 @@ namespace kickcat::kickui
             auto& slaves = session_.devices();
             if (slaves.empty())
             {
-                ImGui::TextDisabled("No slaves.");
+                note("No slaves found on this interface.");
                 return;
             }
 
-            // Fixed columns keep the state/profile aligned across rows (varying
-            // state-name length no longer shifts them). The leading checkbox is
-            // "include in the PDO mapping" (disabled once the loop is running).
+            // Fixed columns keep the state pills aligned across rows. The leading
+            // checkbox is "include in the PDO mapping" (disabled once the loop is running).
             bool operating = session_.isOperatingAny();
-            if (not ImGui::BeginTable("##slaves", 4, ImGuiTableFlags_RowBg | ImGuiTableFlags_SizingFixedFit))
+            if (not ImGui::BeginTable("##slaves", 3, ImGuiTableFlags_SizingFixedFit))
             {
                 return;
             }
-            ImGui::TableSetupColumn("##map",     ImGuiTableColumnFlags_WidthFixed, px(22.0f));
-            ImGui::TableSetupColumn("##name",    ImGuiTableColumnFlags_WidthStretch);
-            ImGui::TableSetupColumn("##state",   ImGuiTableColumnFlags_WidthFixed, px(62.0f));
-            ImGui::TableSetupColumn("##profile", ImGuiTableColumnFlags_WidthFixed, px(86.0f));
+            ImGui::TableSetupColumn("##map",   ImGuiTableColumnFlags_WidthFixed, px(22.0f));
+            ImGui::TableSetupColumn("##name",  ImGuiTableColumnFlags_WidthStretch);
+            ImGui::TableSetupColumn("##state", ImGuiTableColumnFlags_WidthFixed, px(84.0f));
 
+            float const line   = ImGui::GetTextLineHeight();
+            float const height = 2.0f * line + px(6.0f);
             for (int i = 0; i < static_cast<int>(slaves.size()); ++i)
             {
                 Device& slave = slaves[i];
-                ImGui::TableNextRow();
+                ImGui::TableNextRow(ImGuiTableRowFlags_None, height);
                 ImGui::PushID(i);
 
                 ImGui::TableSetColumnIndex(0);
                 if (slave.has_coe or slave.sii_pdo)
                 {
+                    ImGui::SetCursorPosY(ImGui::GetCursorPosY() + (height - ImGui::GetFrameHeight()) / 2.0f);
                     bool mapped = slave.isConfigured();
                     ImGui::BeginDisabled(operating);
                     if (ImGui::Checkbox("##map", &mapped))
@@ -840,109 +1095,79 @@ namespace kickcat::kickui
                         else                         { slave.includeSlave(); }
                     }
                     ImGui::EndDisabled();
-                    if (ImGui::IsItemHovered()) { ImGui::SetTooltip("Include in the PDO mapping"); }
+                    ImGui::SetItemTooltip("Include in the PDO mapping");
                 }
 
                 ImGui::TableSetColumnIndex(1);
-                char label[128];
-                std::snprintf(label, sizeof(label), "S%d  %s", slaveLabel(i), slave.name.c_str());
-                if (ImGui::Selectable(label, i == session_.selected()))
+                ImVec2 const at = ImGui::GetCursorScreenPos();
+                if (ImGui::Selectable("##row", i == session_.selected(), ImGuiSelectableFlags_None, ImVec2(0.0f, height - px(2.0f))))
                 {
                     session_.select(i);
-                }
-
-                ImGui::TableSetColumnIndex(2);
-                uint8_t al = session_.slaveAlStatus(i);
-                ImGui::TextColored(slaveStateColor(i), "%s", stateLabel(al));
-
-                ImGui::TableSetColumnIndex(3);
-                if (slave.isMotor())
-                {
-                    ImGui::TextColored(COLOR_DS402, "DS402");
+                    page_ = Page::device;
                 }
                 if (slave.is_emulated)
                 {
-                    if (slave.isMotor())
-                    {
-                        ImGui::SameLine();
-                    }
-                    ImGui::TextDisabled("emu");
-                    if (ImGui::IsItemHovered())
-                    {
-                        ImGui::SetTooltip("Device emulation (no PDI application):\n"
+                    ImGui::SetItemTooltip("Device emulation (no PDI application):\n"
                                           "AL status mirrors AL control, the error bit is\n"
                                           "the echoed ack request and is filtered out.");
+                }
+                std::string kind;
+                auto add = [&kind](char const* part)
+                {
+                    if (not kind.empty())
+                    {
+                        kind += ", ";
+                    }
+                    kind += part;
+                };
+                if (slave.isMotor())
+                {
+                    add("DS402 drive");
+                }
+                else
+                {
+                    if (slave.has_coe)
+                    {
+                        add("CoE");
+                    }
+                    if (slave.has_foe)
+                    {
+                        add("FoE");
+                    }
+                    if (slave.has_eoe)
+                    {
+                        add("EoE");
                     }
                 }
+                if (kind.empty() and slave.sii_pdo)
+                {
+                    add("Process data");
+                }
+                if (kind.empty())
+                {
+                    add("No mailbox");
+                }
+                if (slave.is_emulated)
+                {
+                    kind += ", emulated";
+                }
+                char label[128];
+                std::snprintf(label, sizeof(label), "S%d  %s", slaveLabel(i), slave.name.c_str());
+                ImDrawList* drawing = ImGui::GetWindowDrawList();
+                float const text_x = at.x + px(4.0f);
+                float const top    = at.y + px(2.0f);
+                ImVec4 const clip(at.x, at.y, at.x + ImGui::GetContentRegionAvail().x, at.y + height);
+                drawing->AddText(nullptr, 0.0f, ImVec2(text_x, top), color::INK, label, nullptr, 0.0f, &clip);
+                drawing->AddText(nullptr, 0.0f, ImVec2(text_x, top + line), color::MUTED, kind.c_str(), nullptr, 0.0f, &clip);
+
+                ImGui::TableSetColumnIndex(2);
+                ImGui::SetCursorPosY(ImGui::GetCursorPosY() + (height - line - px(2.0f)) / 2.0f);
+                uint8_t al = session_.slaveAlStatus(i);
+                pill(stateLabel(al), esmTone(al, bus_lost_));
 
                 ImGui::PopID();
             }
             ImGui::EndTable();
-        }
-
-        void renderContent()
-        {
-            if (not session_.isConnected())
-            {
-                std::string error = session_.error();
-                if (not error.empty())
-                {
-                    ImGui::TextColored(COLOR_RED, "Connection failed");
-                    ImGui::Separator();
-                    ImGui::TextWrapped("%s", error.c_str());
-                }
-                else
-                {
-                    ImGui::TextDisabled("Select a network interface and connect to a bus.");
-                }
-                device_panels_.clear();  // drop per-device panels; indices change on reconnect/rescan
-                return;
-            }
-
-            // Top-level tabs: the bus-wide topology (master POV) vs the detail of
-            // the selected slave. The topology tab is independent of the selection.
-            if (ImGui::BeginTabBar("##content_tabs"))
-            {
-                if (ImGui::BeginTabItem("Bus Topology"))
-                {
-                    TopologyView::SimHooks hooks;
-#ifdef __linux__
-                    hooks.running         = sim_proc_.running();
-                    hooks.broken_links    = &sim_proc_.brokenLinks();
-                    hooks.set_link_broken = [this](int a, int b, bool broken)
-                    {
-                        sim_proc_.setLinkBroken(a, b, broken);
-                    };
-#endif
-                    topo_view_.render(session_, scene_,
-                                      [this](int i) { return slaveLabel(i); }, bus_lost_, hooks);
-                    ImGui::EndTabItem();
-                }
-                if (ImGui::BeginTabItem("Device"))
-                {
-                    renderDeviceDetail();
-                    ImGui::EndTabItem();
-                }
-                if (ImGui::BeginTabItem("Distributed Clocks"))
-                {
-                    renderDcPanel();
-                    ImGui::EndTabItem();
-                }
-                // The "###diag" suffix fixes the tab's ImGui ID, so the visible count
-                // can change (or the banner ack fire) WITHOUT the tab losing selection.
-                char diag_label[40] = "Diagnostics###diag";
-                if (event_log_.unacked() > 0)
-                {
-                    std::snprintf(diag_label, sizeof(diag_label), "Diagnostics (%zu)###diag",
-                                  event_log_.unacked());
-                }
-                if (ImGui::BeginTabItem(diag_label))
-                {
-                    renderDiagnostics(session_.snapshot());
-                    ImGui::EndTabItem();
-                }
-                ImGui::EndTabBar();
-            }
         }
 
         // Distributed-clock discipline: shows the master soft-PLL locking the RT
@@ -1190,7 +1415,7 @@ namespace kickcat::kickui
 
         void renderDiagnostics(std::shared_ptr<const BusSnapshot> const& snap)
         {
-            if (session_.redundancyEnabled())
+            if (session_.isConnected() and session_.redundancyEnabled())
             {
                 renderRedundancyStatus(snap and snap->redundancy_active);
             }
@@ -1199,7 +1424,12 @@ namespace kickcat::kickui
                 ImGui::TextColored(COLOR_RED, "Bus communication lost (simulator/cable down)");
             }
 
-            if (ImGui::SmallButton("Reset error counters"))
+            char const* reset_reason = nullptr;
+            if (not session_.isConnected())
+            {
+                reset_reason = "Connect to a bus first";
+            }
+            if (smallButton("Reset error counters", Look::plain, reset_reason))
             {
                 session_.clearErrorCounters();   // slaves + the GUI totals
             }
@@ -1425,6 +1655,7 @@ namespace kickcat::kickui
         }
 
         BusSession session_;
+        Page       page_ = Page::bus;
         std::unordered_map<int, std::vector<std::unique_ptr<Panel>>> device_panels_;
         int  iface_index_ = 0;
         bool dc_enable_   = false;  // DC sync is opt-in
@@ -1483,6 +1714,9 @@ int main(int, char**)
     }
     kickcat::kickui::g_mono_font = gui.monoFont();
     kickcat::kickui::g_ui_scale  = gui.scale();
+    kickcat::kickui::applyTheme();
+    gui.setClearColor(kickcat::kickui::vec(kickcat::kickui::color::BACKGROUND));
+    gui.setHostWindowPadding(ImVec2(0.0f, 0.0f));
 
     kickcat::kickui::Shell shell;
     gui.run([&shell]{ shell.render(); });
