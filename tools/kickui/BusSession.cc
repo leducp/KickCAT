@@ -139,6 +139,20 @@ namespace kickcat::kickui
         return events_.push(ev);
     }
 
+    void BusSession::notify(Severity severity, std::string text)
+    {
+        LockGuard lock(notices_mtx_);
+        notices_.push_back(Notice{severity, std::move(text)});
+    }
+
+    std::vector<Notice> BusSession::takeNotices()
+    {
+        std::vector<Notice> taken;
+        LockGuard lock(notices_mtx_);
+        taken.swap(notices_);
+        return taken;
+    }
+
     void BusSession::drainEvents()
     {
         Event ev;
@@ -595,6 +609,8 @@ namespace kickcat::kickui
                 // request bit back as a phantom error indication. Flag them so the
                 // AL error bit can be masked when polling their state.
                 std::vector<uint8_t> emulated(slaves.size(), 0);
+                std::vector<uint8_t> config_read(slaves.size(), 0);
+                std::string config_error;
                 try
                 {
                     for (size_t i = 0; i < slaves.size(); ++i)
@@ -602,11 +618,12 @@ namespace kickcat::kickui
                         uint8_t config = 0;
                         link->addDatagram(Command::FPRD,
                             createAddress(slaves[i].address, reg::ESC_CONFIG), config,
-                            [&emulated, i](DatagramHeader const*, uint8_t const* data, uint16_t wkc)
+                            [&emulated, &config_read, i](DatagramHeader const*, uint8_t const* data, uint16_t wkc)
                             {
                                 if (wkc == 1)
                                 {
-                                    emulated[i] = data[0] & 0x01;
+                                    emulated[i]    = data[0] & 0x01;
+                                    config_read[i] = 1;
                                 }
                                 return DatagramState::OK;
                             },
@@ -614,9 +631,22 @@ namespace kickcat::kickui
                     }
                     link->processDatagrams();
                 }
-                catch (std::exception const&)
+                catch (std::exception const& e)
                 {
-                    // No answer: treat every slave as a regular ESC.
+                    config_error = e.what();
+                }
+                for (size_t i = 0; i < slaves.size(); ++i)
+                {
+                    if (config_read[i] == 0)
+                    {
+                        if (config_error.empty())
+                        {
+                            config_error = "no answer";
+                        }
+                        notify(Severity::warning, slaves[i].name() + " (position " + std::to_string(i)
+                               + "): ESC configuration not read (" + config_error
+                               + "), so device emulation is not detected: it may show a spurious AL error.");
+                    }
                 }
                 for (int i = 0; i < static_cast<int>(slaves.size()); ++i)
                 {
@@ -651,12 +681,15 @@ namespace kickcat::kickui
                             bus->readSDO(slave, 0x1000, 0, Bus::Access::PARTIAL, &device_type, &size, 100ms);
                             dev.detected_profile = profileFromCoeDeviceType(static_cast<uint16_t>(device_type & 0xFFFF));
                         }
-                        catch (std::exception const&)
+                        catch (std::exception const& e)
                         {
                             // 0x1000 unreadable (abort/busy/write-only) is not proof CoE
                             // is dead -- the SII declared it. Keep the SDO/OD panels;
                             // treat the profile as generic until the user forces one.
                             dev.detected_profile = Profile::Generic;
+                            notify(Severity::warning, slave.name() + " (position " + std::to_string(i)
+                                   + "): object 0x1000 unreadable (" + e.what()
+                                   + "), profile not detected. Force one on its Device page in Expert mode.");
                         }
                     }
                     devices.push_back(std::move(dev));
@@ -1021,14 +1054,18 @@ namespace kickcat::kickui
         // SCHED_FIFO for low cyclic jitter; the idle phase just CV-waits, so running
         // it at RT priority is harmless. Fall back to SCHED_OTHER without cap_sys_nice.
         constexpr int RT_PRIORITY = 80;
+        mailbox_check_notified_ = false;
+        al_event_notified_      = false;
         std::function<void()> body = [this]{ busActor(); };
         bus_thread_.emplace("kickui-bus", body, RT_PRIORITY);
+        std::string rt_refused;
         try
         {
             bus_thread_->start();
         }
-        catch (std::exception const&)
+        catch (std::exception const& rt_error)
         {
+            rt_refused = rt_error.what();
             bus_thread_.emplace("kickui-bus", body, 0);
             try
             {
@@ -1041,7 +1078,10 @@ namespace kickcat::kickui
                 connected_ = false;
                 LockGuard lock(mtx_);
                 error_ = std::string("could not start the bus thread: ") + e.what();
+                return;
             }
+            notify(Severity::warning, "Real-time priority could not be set (" + rt_refused + "; it usually needs "
+                                      "cap_sys_nice): the bus thread runs at normal priority, so expect cycle jitter.");
         }
     }
 
@@ -1210,26 +1250,24 @@ namespace kickcat::kickui
 
             // Map each slave's mailbox status (can_read/can_write) into the cyclic
             // PDO frame so SDO/OD interleave without extra polling. Needs spare FMMUs.
-            try { bus->configureMailboxStatusCheck(MailboxStatusFMMU::READ_CHECK | MailboxStatusFMMU::WRITE_CHECK); }
-            catch (std::exception const&) {}
-
-            // One mapping for the whole bus. createMapping throws before writing if
-            // the buffer is too small (it never overflows), so grow and retry until
-            // the whole process image fits.
-            io_map_.resize(8192);
-            while (true)
+            try
             {
-                try
+                bus->configureMailboxStatusCheck(MailboxStatusFMMU::READ_CHECK | MailboxStatusFMMU::WRITE_CHECK);
+            }
+            catch (std::exception const& e)
+            {
+                if (not mailbox_check_notified_)
                 {
-                    bus->createMapping(io_map_.data(), io_map_.size());
-                    break;
-                }
-                catch (std::exception const&)
-                {
-                    if (io_map_.size() >= 1u << 20) { throw; }  // 1 MiB: far beyond any real bus
-                    io_map_.resize(io_map_.size() * 2);
+                    mailbox_check_notified_ = true;
+                    notify(Severity::warning, std::string("Mailbox status check unavailable (") + e.what()
+                           + "): SDO and OD traffic uses explicit mailbox checks, slower while the bus cycles.");
                 }
             }
+
+            // One mapping for the whole bus. Each slave's input and output blocks fit in a frame,
+            // so this bound always holds the process image: any createMapping error is a real one.
+            io_map_.resize(bus->slaves().size() * 2 * MAX_ETHERCAT_PAYLOAD_SIZE);
+            bus->createMapping(io_map_.data(), io_map_.size());
             for (auto& r : rts)
             {
                 if (r.drive) { r.drive->attach(); }
@@ -1250,7 +1288,15 @@ namespace kickcat::kickui
             {
                 bus->enableIRQ(EcatEvent::AL_STATUS, [this]{ al_status_dirty_ = true; });
             }
-            catch (std::exception const&) {}
+            catch (std::exception const& e)
+            {
+                if (not al_event_notified_)
+                {
+                    al_event_notified_ = true;
+                    notify(Severity::warning, std::string("AL status event unavailable (") + e.what()
+                           + "): while the bus cycles, a slave leaving its state shows only on the next state request.");
+                }
+            }
 
             link_->setTimeout(500us);
 
@@ -1333,8 +1379,14 @@ namespace kickcat::kickui
 
                     if (r.units_dirty)
                     {
-                        try { drive.setUnits(r.pending_units); }
-                        catch (std::exception const&) {}
+                        try
+                        {
+                            drive.setUnits(r.pending_units);
+                        }
+                        catch (std::exception const& e)
+                        {
+                            notify(Severity::warning, std::string("Drive units not applied: ") + e.what());
+                        }
                         r.units_dirty = false;
                     }
 
@@ -1793,6 +1845,7 @@ namespace kickcat::kickui
         }
         catch (std::exception const& e)
         {
+            notify(Severity::error, "Operation failed: " + describeError(e));
             set_all_errors("Operation failed: " + describeError(e));
         }
 

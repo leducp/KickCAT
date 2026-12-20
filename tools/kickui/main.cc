@@ -160,6 +160,10 @@ namespace kickcat::kickui
             }
             event_log_.update(snap, session_.isConnected(), bus_lost_,
                               [this](int i) { return slaveLabel(i); });
+            for (Notice& n : session_.takeNotices())
+            {
+                event_log_.add(n.severity, std::move(n.text));
+            }
             selectDetectedInterface();
 
 #ifdef __linux__
@@ -721,10 +725,10 @@ namespace kickcat::kickui
             }
             bool const connect_shown = showingConnect();
             Tone log_badge = Tone::idle;
-            if (event_log_.unacked() > 0)
+            if (event_log_.unreadAlerts() > 0)
             {
                 log_badge = Tone::warn;
-                if (event_log_.unackedSevere())
+                if (event_log_.unreadErrors())
                 {
                     log_badge = Tone::bad;
                 }
@@ -894,7 +898,7 @@ namespace kickcat::kickui
             }
         }
 
-        // Connection state and unacknowledged bus events (red if any unacked event is severe).
+        // Connection state and the unread warnings and errors (red if any is an error).
         void statusBar()
         {
             ImGui::SetCursorPosY(ImGui::GetCursorPosY() - ImGui::GetStyle().ItemSpacing.y);
@@ -925,21 +929,21 @@ namespace kickcat::kickui
             ImGui::SameLine();
             ImGui::TextUnformatted(state.c_str());
 
-            size_t const unacked = event_log_.unacked();
-            if (unacked > 0)
+            size_t const alerts = event_log_.unreadAlerts();
+            if (alerts > 0)
             {
                 Tone events_tone = Tone::warn;
-                if (event_log_.unackedSevere())
+                if (event_log_.unreadErrors())
                 {
                     events_tone = Tone::bad;
                 }
                 char const* plural = "s";
-                if (unacked == 1)
+                if (alerts == 1)
                 {
                     plural = "";
                 }
                 char events[48];
-                std::snprintf(events, sizeof(events), "%zu bus event%s", unacked, plural);
+                std::snprintf(events, sizeof(events), "%zu alert%s", alerts, plural);
                 ImGui::SameLine(0.0f, px(24.0f));
                 if (pill(events, events_tone, true))
                 {
@@ -947,12 +951,10 @@ namespace kickcat::kickui
                 }
                 ImGui::SetItemTooltip("Open the Log");
                 ImGui::SameLine();
-                if (smallButton("Ack", Look::plain, nullptr, "Acknowledge all (details in the Log)"))
+                if (smallButton("Ack", Look::plain, nullptr, "Mark every entry read (details in the Log)"))
                 {
                     event_log_.ackAll();
                 }
-                ImGui::SameLine();
-                muted(event_log_.entries().back().text.c_str());
             }
             ImGui::EndChild();
         }
@@ -2137,15 +2139,16 @@ namespace kickcat::kickui
 
         void logPage()
         {
-            pageHeader("Log", "Bus events, newest first; the last 500 are kept. The status bar shows only the unread ones.");
-            std::array<Choice<bool>, 2> const filters{{
-                {false, "All"},
-                {true,  "Errors"},
+            pageHeader("Log", "Bus events and fallbacks, newest first; the last 500 are kept. The status bar counts the unread warnings and errors.");
+            std::array<Choice<Severity>, 3> const filters{{
+                {Severity::info,    "All"},
+                {Severity::warning, "Alerts", "Warnings and errors"},
+                {Severity::error,   "Errors"},
             }};
-            segmented<bool>("##log_filter", filters, log_errors_only_);
+            segmented<Severity>("##log_filter", filters, log_filter_);
             ImGui::SameLine();
             char const* ack_reason = nullptr;
-            if (event_log_.unacked() == 0)
+            if (event_log_.unread() == 0)
             {
                 ack_reason = "Nothing unread";
             }
@@ -2181,13 +2184,13 @@ namespace kickcat::kickui
             muted(count);
 
             ImGui::BeginChild("##log", ImVec2(0.0f, 0.0f), ImGuiChildFlags_Borders);
-            size_t const first_unread = entries.size() - event_log_.unacked();
+            size_t const first_unread = entries.size() - event_log_.unread();
             int shown = 0;
             for (size_t n = entries.size(); n > 0; --n)   // newest first
             {
                 size_t const i = n - 1;
                 auto const& e = entries[i];
-                if (log_errors_only_ and not e.severe)
+                if (e.severity < log_filter_)
                 {
                     continue;
                 }
@@ -2202,7 +2205,11 @@ namespace kickcat::kickui
                 muted(e.when.c_str());
                 ImGui::SameLine();
                 Tone tone = Tone::idle;
-                if (e.severe)
+                if (e.severity == Severity::warning)
+                {
+                    tone = Tone::warn;
+                }
+                if (e.severity == Severity::error)
                 {
                     tone = Tone::bad;
                 }
@@ -2213,9 +2220,9 @@ namespace kickcat::kickui
             }
             if (shown == 0)
             {
-                if (log_errors_only_ and not entries.empty())
+                if ((log_filter_ != Severity::info) and not entries.empty())
                 {
-                    note("No errors. Switch to All to see the other events.");
+                    note("Nothing at this level. Switch to All to see the other events.");
                 }
                 else
                 {
@@ -2378,7 +2385,7 @@ namespace kickcat::kickui
         std::string bus_error_;
         bool        auto_included_    = false;
         bool        was_operating_    = false;
-        bool       log_errors_only_ = false;
+        Severity   log_filter_ = Severity::info;
         std::unordered_map<int, std::vector<std::unique_ptr<Panel>>> device_panels_;
         int  iface_index_ = 0;
         bool dc_enable_   = false;  // DC sync is opt-in

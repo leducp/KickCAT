@@ -23,7 +23,7 @@ namespace kickcat::kickui
         {
             std::string when;    // HH:MM:SS
             std::string text;
-            bool        severe = false;   // error (red) vs notice (yellow)
+            Severity    severity = Severity::info;
         };
 
         // Diff this frame's snapshot against the previous one. slave_label maps a
@@ -31,15 +31,17 @@ namespace kickcat::kickui
         void update(std::shared_ptr<BusSnapshot const> const& snap, bool connected, bool bus_lost,
                     std::function<int(int)> const& slave_label);
 
+        void add(Severity severity, std::string text);
+
         std::deque<Entry> const& entries() const { return entries_; }
-        size_t unacked() const;
-        bool   unackedSevere() const;   // at least one unacknowledged severe entry
+        size_t unread() const;
+        size_t unreadAlerts() const;      // warnings and errors not marked read
+        bool   unreadErrors() const;
         void   ackAll() { acked_ = entries_.size(); }
         void   clear();
 
     private:
         static std::string nowHHMMSS();
-        void log(std::string text, bool severe);
 
         std::deque<Entry> entries_;
         size_t            acked_ = 0;       // entries the user has acknowledged
