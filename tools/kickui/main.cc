@@ -30,6 +30,7 @@
 #include "PdoValuesPanel.h"
 #include "PrivilegeHelper.h"
 #include "SdoPanel.h"
+#include "SimGraph.h"
 #include "Simulator.h"
 #include "Theme.h"
 #include "TopologyView.h"
@@ -1076,13 +1077,13 @@ namespace kickcat::kickui
             // Frozen only while the sim is running (you can't reconfigure a live
             // sim). Once stopped, the config is editable again even if a stale
             // session is still up -- launchSimulator() refuses while connected.
+            if (sim_graph_.render(scene_, not running, expert()))
+            {
+                scene_dirty_ = true;
+            }
             ImGui::BeginDisabled(running);
 
-            // One row per simulated slave: config + its parent. Just pick a parent;
-            // the downstream port on that parent is assigned automatically, so
-            // branches never collide. The assigned port is shown read-only. S0 is
-            // the root, wired to the master.
-            ImGui::TextDisabled("Pick each slave's parent; branch ports are auto-assigned.");
+            // The same wiring as rows: config, and what each slave is plugged into.
             std::vector<int> ports = scene_.assignedPorts();
             for (int i = 0; i < static_cast<int>(scene_.slaves.size()); ++i)
             {
@@ -1092,7 +1093,10 @@ namespace kickcat::kickui
                 ImGui::Text("S%d", i);
                 ImGui::SameLine();
                 ImGui::SetNextItemWidth(px(150.0f));
-                ImGui::InputText("##cfg", s.config, sizeof(s.config));
+                if (ImGui::InputText("##cfg", s.config, sizeof(s.config)))
+                {
+                    scene_dirty_ = true;
+                }
                 ImGui::SameLine();
                 if (ImGui::Button("..."))
                 {
@@ -1102,57 +1106,132 @@ namespace kickcat::kickui
                     {
                         std::string chosen = relativeToCwd(sel[0]);
                         std::snprintf(s.config, sizeof(s.config), "%s", chosen.c_str());
+                        scene_dirty_ = true;
                     }
                 }
 
                 ImGui::SameLine();
-                ImGui::SetNextItemWidth(px(80.0f));
+                ImGui::SetNextItemWidth(px(130.0f));
                 std::string parent_label = "master";
-                if (s.parent >= 0) { parent_label = "S" + std::to_string(s.parent); }
+                if (s.parent >= 0)
+                {
+                    parent_label = "S" + std::to_string(s.parent);
+                    if (ports[i] >= 0)
+                    {
+                        parent_label += " port " + std::to_string(ports[i]);
+                    }
+                }
+                // The master only for the root: making another slave the root is a drag on the graph.
                 if (ImGui::BeginCombo("##parent", parent_label.c_str()))
                 {
-                    if (ImGui::Selectable("master", s.parent == -1)) { s.parent = -1; }
-                    for (int p = 0; p < i; ++p)   // only earlier slaves: keeps the tree acyclic
+                    if (s.parent < 0)
                     {
+                        ImGui::Selectable("master", true);
+                    }
+                    for (int p = 0; p < static_cast<int>(scene_.slaves.size()); ++p)
+                    {
+                        bool const current = (s.parent == p);
+                        if (scene_.isInBranch(p, i) or ((s.parent < 0) and not current))
+                        {
+                            continue;   // into its own branch would loop the wiring; a root keeps the master
+                        }
+                        if (not current and (scene_.freePort(p) < 0))
+                        {
+                            continue;
+                        }
                         std::string lbl = "S" + std::to_string(p);
-                        if (ImGui::Selectable(lbl.c_str(), s.parent == p)) { s.parent = p; }
+                        if (ImGui::Selectable(lbl.c_str(), current) and not current)
+                        {
+                            s.parent      = p;
+                            s.parent_port = scene_.freePort(p);
+                            scene_.freezePorts();
+                            scene_dirty_  = true;
+                        }
                     }
                     ImGui::EndCombo();
                 }
-                if (s.parent >= 0)
+                if ((s.parent >= 0) and (ports[i] < 0))
                 {
                     ImGui::SameLine();
-                    if (ports[i] >= 0)
-                    {
-                        ImGui::TextDisabled("-> S%d port %d", s.parent, ports[i]);
-                    }
-                    else
-                    {
-                        ImGui::TextColored(COLOR_RED, "-> S%d (no free port!)", s.parent);
-                    }
+                    ImGui::TextColored(COLOR_RED, "S%d has no free port left", s.parent);
+                }
+                if (s.entry_port != 0)
+                {
+                    ImGui::SameLine();
+                    ImGui::TextColored(COLOR_YELLOW, "entered through port %d", s.entry_port);
                 }
                 ImGui::PopID();
             }
 
-            if (ImGui::Button("Add slave"))
+            // A new slave chains off the last one, else off the first slave with a free port.
+            int add_parent = -1;
+            for (int p = static_cast<int>(scene_.slaves.size()) - 1; p >= 0; --p)
+            {
+                if (scene_.freePort(p) >= 0)
+                {
+                    add_parent = p;
+                    break;
+                }
+            }
+            char const* add_reason = nullptr;
+            if (add_parent < 0)
+            {
+                add_reason = "No slave has a free port left";
+            }
+            if (button("Add slave", Look::plain, add_reason))
             {
                 SimSlave s;
-                s.parent = static_cast<int>(scene_.slaves.size()) - 1;  // default: chain off the tail
+                s.parent      = add_parent;
+                s.parent_port = scene_.freePort(add_parent);
                 scene_.slaves.push_back(s);
+                scene_.freezePorts();
+                scene_dirty_ = true;
             }
             ImGui::SameLine();
             ImGui::BeginDisabled(scene_.slaves.size() <= 1);
             if (ImGui::Button("Remove slave"))
             {
+                // The removed slave's children take its place, when its parent has the ports for them.
+                std::vector<SimSlave> const before = scene_.slaves;
+                SimSlave const removed = scene_.slaves.back();
                 scene_.slaves.pop_back();
                 for (SimSlave& s : scene_.slaves)
                 {
-                    if (s.parent >= static_cast<int>(scene_.slaves.size())) { s.parent = -1; }
+                    if (s.parent >= static_cast<int>(scene_.slaves.size()))
+                    {
+                        s.parent      = removed.parent;
+                        s.parent_port = -1;
+                    }
+                }
+                std::string const invalid = scene_.validate();
+                if (invalid.empty())
+                {
+                    scene_.freezePorts();
+                    scene_dirty_ = true;
+                }
+                else
+                {
+                    scene_.slaves  = before;
+                    sim_scene_ok_  = false;
+                    sim_scene_msg_ = "Not removed: " + invalid;
                 }
             }
             ImGui::EndDisabled();
 
-            ImGui::Checkbox("Cable redundancy (ring)", &scene_.redundancy);
+            if (ImGui::Checkbox("Cable redundancy (ring)", &scene_.redundancy))
+            {
+                std::string const invalid = scene_.validate();
+                if (invalid.empty())
+                {
+                    scene_dirty_ = true;
+                }
+                else
+                {
+                    scene_.redundancy = not scene_.redundancy;
+                    sim_scene_ok_  = false;
+                    sim_scene_msg_ = "Redundancy not changed: " + invalid;
+                }
+            }
             if (ImGui::IsItemHovered())
             {
                 ImGui::SetTooltip("Close the ring on the tail slave and run a redundant tap pair.\n"
@@ -1180,19 +1259,39 @@ namespace kickcat::kickui
                     std::snprintf(sim_scene_path_, sizeof(sim_scene_path_), "%s", chosen.c_str());
                     // Picking a scene means you want it loaded -- do it now (unless a live
                     // sim/session would desync). The Load button stays for a typed/edited path.
-                    if (not load_gated) { sim_scene_ok_ = scene_.load(sim_scene_path_, sim_scene_msg_); }
+                    if (not load_gated)
+                    {
+                        sim_scene_ok_ = scene_.load(sim_scene_path_, sim_scene_msg_);
+                        scene_dirty_  = scene_dirty_ and not sim_scene_ok_;
+                        sim_graph_.clearMessage();
+                    }
                 }
             }
             ImGui::SameLine();
-            if (ImGui::Button("Save")) { sim_scene_ok_ = scene_.save(sim_scene_path_, sim_scene_msg_); }
+            if (ImGui::Button("Save"))
+            {
+                sim_scene_ok_ = scene_.save(sim_scene_path_, sim_scene_msg_);
+                scene_dirty_  = scene_dirty_ and not sim_scene_ok_;
+            }
             ImGui::SameLine();
             ImGui::BeginDisabled(load_gated);
-            if (ImGui::Button("Load")) { sim_scene_ok_ = scene_.load(sim_scene_path_, sim_scene_msg_); }
+            if (ImGui::Button("Load"))
+            {
+                sim_scene_ok_ = scene_.load(sim_scene_path_, sim_scene_msg_);
+                scene_dirty_  = scene_dirty_ and not sim_scene_ok_;
+                sim_graph_.clearMessage();
+            }
             ImGui::EndDisabled();
             if (load_gated and ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled))
             {
                 ImGui::SetTooltip("Load is disabled while a simulator is running or a bus is\n"
                                   "connected (it would desync the editor). Stop/disconnect first.");
+            }
+            if (scene_dirty_)
+            {
+                ImGui::SameLine();
+                ImGui::AlignTextToFramePadding();
+                ImGui::TextColored(COLOR_YELLOW, "unsaved changes");
             }
             if (not sim_scene_msg_.empty())
             {
@@ -2397,6 +2496,8 @@ namespace kickcat::kickui
 
         // The simulator: editor scene (all platforms) + child process (Linux).
         SimScene    scene_;
+        SimGraph    sim_graph_;
+        bool        scene_dirty_ = false;
         std::string sim_error_;
         // Default scene path (relative). Set $KICKCAT_SIM_SCENE to point "Launch
         // Simulator" at another scene file without a rebuild, or pick one via

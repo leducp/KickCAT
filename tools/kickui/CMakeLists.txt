@@ -10,6 +10,7 @@ add_executable(kickui
     PrivilegeHelper.cc
     Profile.cc
     SdoPanel.cc
+    SimGraph.cc
     Simulator.cc
     Theme.cc
     TopologyView.cc
