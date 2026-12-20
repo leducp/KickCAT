@@ -48,18 +48,6 @@ namespace kickcat
 
         bool isDCSupport() const;
 
-        // Retrieve the timestamp of a port (for DC)
-        nanoseconds portTime(uint8_t port);
-
-        // Compute the delta time between port_a and port_b - handle the wrapping
-        nanoseconds portDelta(uint8_t port_a, uint8_t port_b);
-
-        /// \return active ports bitmap from DLStatus
-        uint8_t activePorts();
-
-        // Calculate previous active port (order: 0 - 3 - 1 - 2)
-        uint8_t prevPort(uint8_t port);
-
         /// \return bitmap of the ports with established communication (DL status)
         uint8_t openPorts() const;
 
