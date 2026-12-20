@@ -1234,6 +1234,7 @@ namespace kickcat
                 if (not pending)
                 {
                     dc_measure_phase_ = RingMeasure::LATCH;
+                    remeasureRing(budget);
                 }
                 return;
             }
@@ -1246,6 +1247,7 @@ namespace kickcat
                     dc_measure_reads_.assign(n, 0);
                     dc_measure_attempts_.assign(n, 0);
                     dc_measure_phase_ = RingMeasure::READ;
+                    remeasureRing(budget);
                     return;
                 }
 
