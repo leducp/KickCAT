@@ -289,6 +289,164 @@ TEST_F(RedundancyIntegration, heal_after_split_recovers_intact_behavior)
     checkOutputsApplied(0x40);
 }
 
+TEST_F(RedundancyIntegration, link_tells_whether_the_ring_is_closed)
+{
+    EXPECT_FALSE(link_->isRingClosed());   // nothing seen yet
+    runLRWCycle(0x10);
+    EXPECT_TRUE(link_->isRingClosed());
+
+    for (size_t cut : {0, 1})
+    {
+        net_->setLinkState(cut, cut + 1, false);
+        runLRWCycle(0x20);
+        EXPECT_FALSE(link_->isRingClosed()) << "cut " << cut;
+
+        net_->setLinkState(cut, cut + 1, true);
+        runLRWCycle(0x30);
+        EXPECT_TRUE(link_->isRingClosed()) << "cut " << cut;
+    }
+
+    // Both copies lost: no evidence either way, the last state stays.
+    socket_nominal_->cut_to_master = true;
+    socket_redundancy_->cut_to_master = true;
+    runLRWCycle(0x40);
+    EXPECT_TRUE(link_->isRingClosed());
+}
+
+TEST_F(RedundancyIntegration, link_sees_a_master_cable_cut_as_an_open_ring)
+{
+    runLRWCycle(0x10);
+    ASSERT_TRUE(link_->isRingClosed());
+
+    for (bool redundancy : {false, true})
+    {
+        net_->setMasterLinkState(redundancy, false);
+        runLRWCycle(0x20);
+        EXPECT_FALSE(link_->isRingClosed()) << "redundancy cable " << redundancy;
+
+        net_->setMasterLinkState(redundancy, true);
+        runLRWCycle(0x30);
+        EXPECT_TRUE(link_->isRingClosed()) << "redundancy cable " << redundancy;
+    }
+}
+
+TEST_F(RedundancyIntegration, frmw_read_survives_a_split_on_the_nominal_side)
+{
+    // The FRMW reads the addressed slave and writes the payload to all others (the DC drift datagram). Split after
+    // the addressed slave: only the copy sent on the nominal port carries the read, whichever socket it returns to.
+    for (size_t i = 0; i < slaves_.size(); ++i)
+    {
+        uint16_t const station = static_cast<uint16_t>(0x1000 + i);
+        slaves_[i]->write(reg::STATION_ADDR, &station, sizeof(station));
+        uint32_t const content = static_cast<uint32_t>(0xC0DE0000 + i);
+        slaves_[i]->write(0x0F80, &content, sizeof(content));
+    }
+
+    for (bool split : {false, true})
+    {
+        net_->setLinkState(1, 2, not split);
+
+        uint32_t payload = 0x12345678;
+        uint32_t read = 0;
+        uint16_t wkc = 0;
+        auto process = [&](DatagramHeader const*, uint8_t const* data, uint16_t wkc_received)
+        {
+            wkc = wkc_received;
+            std::memcpy(&read, data, sizeof(read));
+            return DatagramState::OK;
+        };
+        link_->addDatagram(Command::FRMW, createAddress(0x1000, 0x0F80), &payload, sizeof(payload), process,
+                           [](DatagramState const&){});
+        link_->processDatagrams();
+
+        EXPECT_EQ(0xC0DE0000u, read) << "split " << split;
+        EXPECT_EQ(3, wkc) << "split " << split;
+
+        // Past the addressed slave the frame carries its read; a slave cut from it gets the payload as sent.
+        uint32_t expected = 0xC0DE0000u;
+        if (split)
+        {
+            expected = payload;
+        }
+        uint32_t written = 0;
+        slaves_[2]->read(0x0F80, &written, sizeof(written));
+        EXPECT_EQ(expected, written) << "split " << split;
+    }
+}
+
+TEST_F(RedundancyIntegration, frmw_read_survives_a_split_on_either_side)
+{
+    for (size_t i = 0; i < slaves_.size(); ++i)
+    {
+        uint16_t const station = static_cast<uint16_t>(0x1000 + i);
+        slaves_[i]->write(reg::STATION_ADDR, &station, sizeof(station));
+    }
+    net_->setLinkState(0, 1, false);
+
+    // The addressed slave may sit on either side of the break: its read is in the copy it modified.
+    for (uint16_t i = 0; i < slaves_.size(); ++i)
+    {
+        for (size_t j = 0; j < slaves_.size(); ++j)
+        {
+            uint32_t const content = static_cast<uint32_t>(0xC0DE0000 + j);  // the previous FRMW wrote the others
+            slaves_[j]->write(0x0F80, &content, sizeof(content));
+        }
+
+        uint32_t payload = 0x12345678;
+        uint32_t read = 0;
+        auto process = [&](DatagramHeader const*, uint8_t const* data, uint16_t)
+        {
+            std::memcpy(&read, data, sizeof(read));
+            return DatagramState::OK;
+        };
+        link_->addDatagram(Command::FRMW, createAddress(static_cast<uint16_t>(0x1000 + i), 0x0F80), &payload,
+                           sizeof(payload), process, [](DatagramState const&){});
+        link_->processDatagrams();
+        EXPECT_EQ(0xC0DE0000u + i, read) << "slave " << i;
+    }
+}
+
+TEST_F(RedundancyIntegration, read_multiple_write_merge_on_a_split_ring)
+{
+    for (size_t i = 0; i < slaves_.size(); ++i)
+    {
+        uint16_t const station = static_cast<uint16_t>(0x1000 + i);
+        slaves_[i]->write(reg::STATION_ADDR, &station, sizeof(station));
+    }
+    net_->setLinkState(0, 1, false);
+
+    auto fill = [this]()
+    {
+        for (size_t j = 0; j < slaves_.size(); ++j)
+        {
+            uint32_t const content = static_cast<uint32_t>(0xC0DE0000 + j);
+            slaves_[j]->write(0x0F80, &content, sizeof(content));
+        }
+    };
+    uint32_t read = 0;
+    auto process = [&read](DatagramHeader const*, uint8_t const* data, uint16_t)
+    {
+        std::memcpy(&read, data, sizeof(read));
+        return DatagramState::OK;
+    };
+
+    // ARMW position 0: each copy counts positions on its own side and reads a different slave. The position the
+    // master meant counts from the nominal port.
+    fill();
+    uint32_t payload = 0x12345678;
+    link_->addDatagram(Command::ARMW, createAddress(0, 0x0F80), &payload, sizeof(payload), process,
+                       [](DatagramState const&){});
+    link_->processDatagrams();
+    EXPECT_EQ(0xC0DE0000u, read);
+
+    // FRMW without payload: the read is still found in the copy that differs from the zeros sent.
+    fill();
+    link_->addDatagram(Command::FRMW, createAddress(0x1002, 0x0F80), nullptr, sizeof(uint32_t), process,
+                       [](DatagramState const&){});
+    link_->processDatagrams();
+    EXPECT_EQ(0xC0DE0002u, read);
+}
+
 TEST_F(RedundancyIntegration, brd_split_or_merge_through_link)
 {
     net_->setLinkState(0, 1, false);
