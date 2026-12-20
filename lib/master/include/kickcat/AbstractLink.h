@@ -82,6 +82,10 @@ namespace kickcat
         /// \brief Check if redundancy is needed to handle the current bus. If yes it means to system is already degraded.
         virtual void checkRedundancyNeeded() = 0;
 
+        /// \brief True when the last frame back crossed over to the other port: the ring is closed. A frame back on
+        ///        the port it was sent from means the ring is open. Links without redundancy support never see a ring.
+        virtual bool isRingClosed() const { return false; }
+
         /// \brief Register a callback to be called when an EtherCAT IRQ event is detected.
         virtual void attachEcatEventCallback(enum EcatEvent event, std::function<void()> callback) = 0;
     };
