@@ -167,6 +167,21 @@ namespace kickcat::kickui
         double gen_offset    = 0.0;
     };
 
+    // Ordered: the Log filter shows a level and the ones above it.
+    enum class Severity
+    {
+        info,
+        warning,
+        error,
+    };
+
+    // A fallback or degraded mode the user should know about, for the Log.
+    struct Notice
+    {
+        Severity    severity = Severity::info;
+        std::string text;
+    };
+
     // ---- bus actor -> UI (discrete, must not be lost) -----------------------
     struct Event
     {
