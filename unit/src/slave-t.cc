@@ -142,6 +142,11 @@ TEST(Slave, countOpenPorts)
     slave.dl_status.COM_port2 = 1;
     slave.dl_status.COM_port3 = 1;
     ASSERT_EQ(4, slave.countOpenPorts());
+
+    // Loop closed by the master (ESC DL control): the link stays up but the port exchanges no frame.
+    slave.dl_status.LOOP_port1 = 1;
+    ASSERT_EQ(3, slave.countOpenPorts());
+    ASSERT_EQ(0x0D, slave.openPorts());
 }
 
 TEST(Slave, error_counters)

@@ -90,9 +90,10 @@ namespace kickcat
     int Slave::countOpenPorts() const
     {
         int open = 0;
+        uint8_t const ports = openPorts();
         for (int port = 0; port < 4; ++port)
         {
-            if (dl_status.communication(port))
+            if (ports & (1 << port))
             {
                 ++open;
             }
@@ -125,10 +126,11 @@ namespace kickcat
 
     uint8_t Slave::openPorts() const
     {
+        // A port whose loop is closed (ESC DL control 0x0101) exchanges no frame even with a link up.
         uint8_t open = 0;
         for (uint8_t port = 0; port < 4; ++port)
         {
-            if (dl_status.communication(port))
+            if (dl_status.communication(port) and (not dl_status.loop(port)))
             {
                 open |= static_cast<uint8_t>(1 << port);
             }
