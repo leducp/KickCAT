@@ -8,6 +8,11 @@
 
 namespace kickcat
 {
+    namespace
+    {
+        constexpr uint16_t DC_REGISTERS_END = 0x0A00;
+    }
+
     EmulatedESC::EmulatedESC()
         : memory_{}
     {
@@ -18,7 +23,7 @@ namespace kickcat
         memory_.ffmus_supported = 8;
         memory_.sync_managers_supported = 8;
         memory_.ram_size        = 60;       // 60KB, IP Core max
-        memory_.port_desc       = 0x0f;     // 2 ports (0, 1), MII
+        memory_.port_desc       = 0xff;     // 4 ports, MII: any port may be wired in an emulated topology
         memory_.esc_features    = 0x01cc;
 
         // Default value is 'Request INIT State'
@@ -310,6 +315,16 @@ namespace kickcat
 
         // register access: cannot overlap memory after register space in one access
         uint16_t to_copy = std::min(size, uint16_t(0x1000 - address));
+
+        // ESC datasheet sec. I 17.3 table 70: without DC, the DC registers do not exist and an access does not count.
+        // The receive times stay: ESCs with more than 2 ports keep them (sec. I 9.1.2) and the emulated port
+        // descriptor does not follow the wiring.
+        bool const ecat = (access == ECAT_READ) or (access == ECAT_WRITE);
+        bool const dc_available = memory_.esc_features & ESC::feature::DC_AVAILABLE;
+        if (ecat and (not dc_available) and (address >= reg::DC_SYSTEM_TIME) and ((address + to_copy) <= DC_REGISTERS_END))
+        {
+            return 0;
+        }
         switch (access)
         {
             case PDI_READ:

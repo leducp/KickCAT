@@ -1,6 +1,7 @@
 #include "Diagnostics.h"
 #include "Error.h"
 
+#include <algorithm>
 #include <array>
 #include <optional>
 #include <utility>
@@ -536,5 +537,148 @@ namespace kickcat
             topology[slaves[i].address] = link;
         }
         return topology;
+    }
+
+
+    RingCutLocator::RingCutLocator(std::vector<Slave> const& slaves,
+                                   std::unordered_map<uint16_t, TopologyLink> const& ring_topology,
+                                   SlavePort head, SlavePort tail)
+    {
+        constexpr std::size_t UNSET = static_cast<std::size_t>(-1);
+
+        std::size_t const count = slaves.size();
+
+        std::unordered_map<uint16_t, std::size_t> index;
+        index.reserve(count);
+        for (std::size_t i = 0; i < count; ++i)
+        {
+            index[slaves[i].address] = i;
+        }
+        std::size_t const head_index = index.at(head.address);
+        std::size_t const tail_index = index.at(tail.address);
+        std::vector<std::size_t> parent(count);
+        std::vector<uint8_t> parent_port(count);
+        std::vector<uint8_t> entry_port(count);
+        for (std::size_t i = 0; i < count; ++i)
+        {
+            TopologyLink const& link = ring_topology.at(slaves[i].address);
+            if (link.ambiguous or (not slaves[i].hasReceiveTimes()))
+            {
+                return;
+            }
+            parent[i] = index.at(link.parent);
+            parent_port[i] = link.parent_port;
+            entry_port[i] = link.entry_port;
+
+            bool const is_root = (parent[i] == i);
+            if (is_root != (i == head_index))
+            {
+                return;
+            }
+            if ((not is_root) and (parent[i] == tail_index) and (parent_port[i] == tail.port))
+            {
+                return;
+            }
+        }
+        if ((entry_port[head_index] != head.port) or (entry_port[tail_index] == tail.port))
+        {
+            return;
+        }
+
+        // Ring path, collected from the tail; position[] then counts from the head.
+        std::vector<std::size_t> ring;
+        std::vector<std::size_t> position(count, UNSET);
+        std::size_t node = tail_index;
+        while (true)
+        {
+            position[node] = ring.size();
+            ring.push_back(node);
+            if (node == head_index)
+            {
+                break;
+            }
+            node = parent[node];
+        }
+        std::reverse(ring.begin(), ring.end());
+        for (std::size_t k = 0; k < ring.size(); ++k)
+        {
+            position[ring[k]] = k;
+        }
+
+        // A cut of the ring path takes every branch of the ring slaves behind it to the redundancy side.
+        std::vector<uint32_t> weight(ring.size(), 0);
+        std::vector<std::size_t> branch;
+        uint32_t total = 0;
+        for (std::size_t i = 0; i < count; ++i)
+        {
+            node = i;
+            while (position[node] == UNSET)
+            {
+                branch.push_back(node);
+                node = parent[node];
+            }
+            for (std::size_t walked : branch)
+            {
+                position[walked] = position[node];
+            }
+            branch.clear();
+
+            if (slaves[i].isDCSupport())
+            {
+                weight[position[i]] += 1;
+                total += 1;
+            }
+        }
+
+        uint32_t nominal = 0;
+        for (std::size_t cut = 0; cut <= ring.size(); ++cut)
+        {
+            if (cut > 0)
+            {
+                nominal += weight[cut - 1];
+            }
+
+            RingCut found;
+            if (cut > 0)
+            {
+                uint8_t port = tail.port;
+                if (cut < ring.size())
+                {
+                    port = parent_port[ring[cut]];
+                }
+                found.nominal_side = SlavePort{slaves[ring[cut - 1]].address, port};
+            }
+            if (cut < ring.size())
+            {
+                found.redundancy_side = SlavePort{slaves[ring[cut]].address, entry_port[ring[cut]]};
+            }
+            cuts_.push_back(found);
+            nominal_.push_back(nominal);
+        }
+        total_ = total;
+    }
+
+
+    bool RingCutLocator::usable() const
+    {
+        return not cuts_.empty();
+    }
+
+
+    std::optional<RingCut> RingCutLocator::locate(uint16_t reached_from_nominal, uint16_t reached_from_redundancy) const
+    {
+        if (static_cast<uint16_t>(total_ - reached_from_nominal) != reached_from_redundancy)
+        {
+            return std::nullopt;
+        }
+
+        // Strictly increasing: with receive times on every slave, a slave without DC is a junction whose branches end
+        // on DC slaves, so every ring position counts at least one.
+        auto const it = std::lower_bound(nominal_.begin(), nominal_.end(), uint32_t{reached_from_nominal});
+        if ((it == nominal_.end()) or (*it != reached_from_nominal))
+        {
+            return std::nullopt;
+        }
+        return cuts_[static_cast<std::size_t>(it - nominal_.begin())];
     }
 }
