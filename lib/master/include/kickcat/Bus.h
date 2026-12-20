@@ -443,6 +443,7 @@ namespace kickcat
         std::vector<nanoseconds> dc_delay_sent_;      // per slave system time delay of the write in flight
         std::vector<uint8_t> dc_delay_attempts_;      // writes since the target changed, given up past a bound
         std::size_t dc_delay_cursor_{0};
+        uint32_t dc_ring_cycle_{0};
         bool dc_delays_pending_{false};
 
         MailboxStatusFMMU mailbox_status_fmmu_{MailboxStatusFMMU::NONE};

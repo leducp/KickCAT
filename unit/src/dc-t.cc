@@ -2332,7 +2332,7 @@ TEST_F(DcRingTest, unacknowledged_break_delay_is_restored_on_heal)
 }
 
 
-TEST_F(DcRingTest, delay_writes_to_a_slave_lost_after_the_locate_are_given_up)
+TEST_F(DcRingTest, delay_writes_to_a_slave_lost_after_the_locate_slow_down)
 {
     createRing(5);
     auto nominal = std::make_shared<CountingSocket>(socket_nominal_);
@@ -2348,7 +2348,7 @@ TEST_F(DcRingTest, delay_writes_to_a_slave_lost_after_the_locate_are_given_up)
     runCycles(20);
     nominal->sent.clear();
     runCycles(1000);
-    EXPECT_EQ(0, nominal->count(Command::FPWR, reg::DC_SYSTEM_TIME_DELAY));
+    EXPECT_LE(nominal->count(Command::FPWR, reg::DC_SYSTEM_TIME_DELAY), 1000 / 64 + 1);
 }
 
 
@@ -2599,4 +2599,28 @@ TEST_F(DcRingTest, break_handling_progresses_with_a_single_free_datagram_slot)
         bus_->processDataWrite(noop);
     }
     expectDelaysMatchRing({2, 3, 4});
+}
+
+
+TEST_F(DcRingTest, heal_keeps_restoring_the_delays_until_the_slaves_take_them)
+{
+    createRing(5);
+    auto nominal = std::make_shared<DropFilterSocket>(socket_nominal_);
+    relink(nominal, socket_redundancy_);
+    bus_->init();
+    bus_->enableDC(1ms, 0ns, 0ns);
+    std::vector<int64_t> const nominal_delays = delayRegisters();
+    net_->setLinkState(1, 2, false);
+    runCycles(20);
+    ASSERT_NE(nominal_delays, delayRegisters());
+
+    // Every restoring write lost for a while, well past the attempts made at full rate.
+    nominal->target_command = Command::FPWR;
+    nominal->target_offset = reg::DC_SYSTEM_TIME_DELAY;
+    nominal->drop_remaining = -1;
+    net_->setLinkState(1, 2, true);
+    runCycles(30);
+    nominal->drop_remaining = 0;
+    runCycles(70);
+    EXPECT_EQ(nominal_delays, delayRegisters());
 }

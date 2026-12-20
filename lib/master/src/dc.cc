@@ -19,7 +19,8 @@ namespace kickcat
         constexpr uint16_t SPEED_COUNTER_START = 0x1000;
         // Break handling datagrams appended to one cycle, delay writes first, then the measurement: one frame at most.
         constexpr int RING_DATAGRAMS_PER_CYCLE = MAX_ETHERCAT_DATAGRAMS;
-        constexpr uint8_t RING_WRITE_ATTEMPTS = 8;
+        constexpr uint8_t RING_WRITE_ATTEMPTS = 8;          // at full rate, then one attempt per backoff period
+        constexpr uint32_t RING_WRITE_BACKOFF = 64;
         constexpr uint8_t RING_READ_ATTEMPTS = 4;
         constexpr uint8_t READ_DL_STATUS = 1 << 0;
         constexpr uint8_t READ_RECEIVE_TIMES = 1 << 1;
@@ -948,6 +949,7 @@ namespace kickcat
             return;
         }
 
+        ++dc_ring_cycle_;
         watchRing();
         int budget = std::min(RING_DATAGRAMS_PER_CYCLE, link_->freeDatagramSlots());
         writeRingDelays(budget);
@@ -1359,12 +1361,15 @@ namespace kickcat
         for (std::size_t k = 0; k < n; ++k)
         {
             std::size_t const i = (dc_delay_cursor_ + k) % n;
-            if ((not slaves_[i].isDCSupport()) or (dc_delay_target_[i] == dc_delay_written_[i])
-                or (dc_delay_attempts_[i] >= RING_WRITE_ATTEMPTS))
+            if ((not slaves_[i].isDCSupport()) or (dc_delay_target_[i] == dc_delay_written_[i]))
             {
                 continue;
             }
             pending = true;
+            if ((dc_delay_attempts_[i] >= RING_WRITE_ATTEMPTS) and ((dc_ring_cycle_ % RING_WRITE_BACKOFF) != 0))
+            {
+                continue;
+            }
             if (budget == 0)
             {
                 continue;
@@ -1372,10 +1377,14 @@ namespace kickcat
             --budget;
             next = (i + 1) % n;
 
-            ++dc_delay_attempts_[i];
-            if (dc_delay_attempts_[i] == RING_WRITE_ATTEMPTS)
+            if (dc_delay_attempts_[i] < RING_WRITE_ATTEMPTS)
             {
-                dc_error("DC slave %d: last attempt to write its delay on the ring\n", slaves_[i].address);
+                ++dc_delay_attempts_[i];
+                if (dc_delay_attempts_[i] == RING_WRITE_ATTEMPTS)
+                {
+                    dc_error("DC slave %d: delay not acknowledged, written again every %u cycles\n", slaves_[i].address,
+                             RING_WRITE_BACKOFF);
+                }
             }
 
             // The register content is unknown from the first write until its acknowledgement: it may have been applied.
