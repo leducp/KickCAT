@@ -57,11 +57,6 @@ namespace kickcat
         } KICKCAT_PACKED_END;
         static_assert(sizeof(DelayWrite) == reg::DC_SPEED_CNT_START + sizeof(uint16_t) - reg::DC_SYSTEM_TIME_DELAY);
 
-        DatagramState acknowledged(DatagramHeader const*, uint8_t const*, uint16_t)
-        {
-            return DatagramState::OK;
-        }
-
         void ignored(DatagramState const&)
         {
         }
