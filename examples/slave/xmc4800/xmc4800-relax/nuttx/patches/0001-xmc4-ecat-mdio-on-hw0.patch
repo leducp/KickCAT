@@ -1,0 +1,18 @@
+xmc4: hand the EtherCAT MDIO pin P0.12 to ECAT0 (HW0), not to the EBU (HW1)
+
+RM Table 26-12: on P0.12, HW0 is ECAT0.MDO/MDIA and HW1 is EBU.HLDA. With HW1 the ESC
+cannot reach its PHYs over MDIO.
+
+diff --git a/arch/arm/src/xmc4/hardware/xmc4_pinmux.h b/arch/arm/src/xmc4/hardware/xmc4_pinmux.h
+index f5f084f2b5..77c8397830 100644
+--- a/arch/arm/src/xmc4/hardware/xmc4_pinmux.h
++++ b/arch/arm/src/xmc4/hardware/xmc4_pinmux.h
+@@ -382,7 +382,7 @@
+ #define GPIO_ECAT_LED_RUN           (GPIO_ECAT_CONF_OUTPUT | GPIO_PADA2_STRONGSOFT | GPIO_PORT0 | GPIO_PIN8  | GPIO_OUTPUT_ALT3)
+ #define GPIO_ECAT_LED_ERR           (GPIO_ECAT_CONF_OUTPUT | GPIO_PADA2_STRONGSOFT | GPIO_PORT0 | GPIO_PIN7  | GPIO_OUTPUT_ALT3)
+ #define GPIO_ECAT_MCLK              (GPIO_ECAT_CONF_OUTPUT | GPIO_PADA2_STRONGSOFT | GPIO_PORT3 | GPIO_PIN3  | GPIO_OUTPUT_ALT4)
+-#define GPIO_ECAT_MDO               (GPIO_INPUT | GPIO_PINCTRL_HW1 | GPIO_PORT0 | GPIO_PIN12)
++#define GPIO_ECAT_MDO               (GPIO_INPUT | GPIO_PINCTRL_HW0 | GPIO_PORT0 | GPIO_PIN12)
+ #define GPIO_ECAT_P0_LED_LINK_ACT_1 (GPIO_ECAT_CONF_OUTPUT | GPIO_PADA2_STRONGSOFT | GPIO_PORT6 | GPIO_PIN3  | GPIO_OUTPUT_ALT4)
+ #define GPIO_ECAT_P0_LED_LINK_ACT_2 (GPIO_ECAT_CONF_OUTPUT | GPIO_PADA2_STRONGSOFT | GPIO_PORT1 | GPIO_PIN12  | GPIO_OUTPUT_ALT4)
+ #define GPIO_ECAT_P0_LINK_STATUS    (GPIO_INPUT | GPIO_PORT1 | GPIO_PIN15)

@@ -1,0 +1,114 @@
+xmc4: drive the PHY configuration straps on the ECAT LINK pins during PHY reset
+
+The Relax kit Phy board V1 (BCM5241) latches auto-negotiation and the link LED
+polarity from the LINK pins, pulled up only through an LED: the PHYs come up
+randomly in forced 100 Mbit mode with an inverted link signal. Hold the PHYs in
+reset, drive the LINK pins high, release the reset once the 25 MHz clock runs,
+then hand the pins back to the ESC.
+
+diff --git a/arch/arm/src/xmc4/xmc4_ecat.c b/arch/arm/src/xmc4/xmc4_ecat.c
+index 6767a390d1..a4b496ad30 100644
+--- a/arch/arm/src/xmc4/xmc4_ecat.c
++++ b/arch/arm/src/xmc4/xmc4_ecat.c
+@@ -24,6 +24,8 @@
+  * Included Files
+  ****************************************************************************/
+ 
++#include <nuttx/arch.h>
++
+ #include "xmc4_ecat.h"
+ 
+ #include <arch/board/board.h>
+@@ -142,10 +144,13 @@
+ 
+ #if   GET_GPIO(ECAT_P0_LINK_STATUS) == (GPIO_PORT4 | GPIO_PIN1)
+     #define P0_LINK_STATUS  SCU_ECAT0CON_PORT0_LINKA
++    #define P0_LINK_STRAP_PAD  GPIO_PADA2_WEAK
+ #elif GET_GPIO(ECAT_P0_LINK_STATUS) == (GPIO_PORT1 | GPIO_PIN15)
+     #define P0_LINK_STATUS  SCU_ECAT0CON_PORT0_LINKB
++    #define P0_LINK_STRAP_PAD  GPIO_PADA2_WEAK
+ #elif GET_GPIO(ECAT_P0_LINK_STATUS) == (GPIO_PORT9 | GPIO_PIN10)
+     #define P0_LINK_STATUS  SCU_ECAT0CON_PORT0_LINKC
++    #define P0_LINK_STRAP_PAD  GPIO_PADA1P_WEAK
+ #else
+     #error "EtherCAT : Unknown P0_LINK_STATUS configuration"
+ #endif
+@@ -267,10 +272,12 @@
+ 
+ #if   GET_GPIO(ECAT_P1_LINK_STATUS) == (GPIO_PORT3 | GPIO_PIN4)
+     #define P1_LINK_STATUS  SCU_ECAT0CON_PORT1_LINKA
++    #define P1_LINK_STRAP_PAD  GPIO_PADA1P_WEAK
+ #elif GET_GPIO(ECAT_P1_LINK_STATUS) == (GPIO_PORT15 | GPIO_PIN3)
+     #define P1_LINK_STATUS  SCU_ECAT0CON_PORT1_LINKB
+ #elif GET_GPIO(ECAT_P1_LINK_STATUS) == (GPIO_PORT9 | GPIO_PIN11)
+     #define P1_LINK_STATUS  SCU_ECAT0CON_PORT1_LINKC
++    #define P1_LINK_STRAP_PAD  GPIO_PADA1P_WEAK
+ #else
+     #error "EtherCAT : Unknown P1_LINK_STATUS configuration"
+ #endif
+@@ -308,10 +315,26 @@
+ 
+ void xmc4_ecat_initialize()
+ {
++  /* The PHYs latch configuration straps (auto-negotiation, link LED
++   * polarity) from the LINK pins when leaving reset, and the board pull-up
++   * alone can latch them wrong: hold the PHYs in reset and drive the straps.
++   * Weak drivers: on Phy boards where the LINK pin is not the strap, the
++   * drive only meets a transistor with a pull-up sized current.
++   */
++
++  xmc4_gpio_config(GPIO_OUTPUT | GPIO_OUTPUT_CLEAR | GET_GPIO(ECAT_PHY_RESET));
++#ifdef CONFIG_XMC4_ECAT_P0
++  xmc4_gpio_config(GPIO_OUTPUT | GPIO_OUTPUT_SET | P0_LINK_STRAP_PAD |
++                   GET_GPIO(ECAT_P0_LINK_STATUS));
++#endif
++#if defined(CONFIG_XMC4_ECAT_P1) && defined(P1_LINK_STRAP_PAD)
++  xmc4_gpio_config(GPIO_OUTPUT | GPIO_OUTPUT_SET | P1_LINK_STRAP_PAD |
++                   GET_GPIO(ECAT_P1_LINK_STATUS));
++#endif
++
+ #ifdef CONFIG_XMC4_ECAT_P0
+   /* Init inputs */
+ 
+-  xmc4_gpio_config(ECAT_P0_LINK_STATUS);
+   xmc4_gpio_config(ECAT_P0_RXD3);
+   xmc4_gpio_config(ECAT_P0_RXD2);
+   xmc4_gpio_config(ECAT_P0_RXD1);
+@@ -334,7 +357,6 @@ void xmc4_ecat_initialize()
+ #ifdef CONFIG_XMC4_ECAT_P1
+   /* Init inputs */
+ 
+-  xmc4_gpio_config(ECAT_P1_LINK_STATUS);
+   xmc4_gpio_config(ECAT_P1_RXD3);
+   xmc4_gpio_config(ECAT_P1_RXD2);
+   xmc4_gpio_config(ECAT_P1_RXD1);
+@@ -359,7 +381,6 @@ void xmc4_ecat_initialize()
+   xmc4_gpio_config(ECAT_LED_ERR);
+   xmc4_gpio_config(ECAT_LED_RUN);
+   xmc4_gpio_config(ECAT_MCLK);
+-  xmc4_gpio_config(ECAT_PHY_RESET);
+ 
+   /* Configure clocks */
+ 
+@@ -397,6 +418,21 @@ void xmc4_ecat_initialize()
+   while ((getreg32(XMC4_SCU_PRSTAT2) & SCU_PR2_ECAT0RS)) /* is ecat reset */
+     {
+     };
++
++  /* Release the PHYs once their 25 MHz clock runs. The reset stays a GPIO:
++   * a PHY reset driven by the ESC would latch the straps undriven.
++   */
++
++  up_udelay(100);
++  xmc4_gpio_write(GET_GPIO(ECAT_PHY_RESET), true);
++  up_udelay(1000);
++
++#ifdef CONFIG_XMC4_ECAT_P0
++  xmc4_gpio_config(ECAT_P0_LINK_STATUS);
++#endif
++#ifdef CONFIG_XMC4_ECAT_P1
++  xmc4_gpio_config(ECAT_P1_LINK_STATUS);
++#endif
+ }
+ 
+ void xmc4_ecat_initialize_port_control()
