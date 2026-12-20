@@ -123,6 +123,9 @@ namespace kickcat::kickui
         int         index          = -1;
         uint16_t    address        = 0;
         uint16_t    parent_address = 0;   // == address for a root (connected to the master)
+        int         parent_port    = -1;  // port of the parent it hangs off (master: 0); -1 = unknown
+        int         entry_port     = -1;  // port the frame enters it through; -1 = unknown
+        bool        ambiguous      = false;  // another wiring matches the scan: this link may be placed wrong
         std::string name;
         int         open_ports     = 0;
         bool        port_loop[4]   = {false, false, false, false};  // LOOP_portX (open / looped back)
@@ -134,7 +137,8 @@ namespace kickcat::kickui
     {
         std::vector<TopologyNode> nodes;   // in bus (discovery) order
         bool                      valid = false;
-        std::string               error;  // set when the tree could not be derived
+        std::string               error;   // set when the tree could not be derived
+        std::string               timing;  // set when the DC receive times could not be read
     };
 
     // ---- UI -> bus actor ----------------------------------------------------

@@ -17,9 +17,8 @@ namespace kickcat::kickui
 {
     class BusSession;
 
-    // Upstream/parent-port inference from DL_STATUS, shared by the graph, the
-    // text export and the break list: the frame enters a slave on its lowest
-    // communicating port; the parent reaches each child through its remaining
+    // Entry port and parent port of each slave, shared by the graph, the text export
+    // and the break list: the master's when its tree is valid, else guessed from the
     // communicating ports in EtherCAT processing order (0 -> 3 -> 1 -> 2).
     struct PortRouting
     {

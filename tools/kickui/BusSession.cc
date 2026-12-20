@@ -67,11 +67,13 @@ namespace kickcat::kickui
             return msg;
         }
 
-        // Read each slave's DL_STATUS port bits and derive the parent/child tree
-        // (getTopology). Runs on whichever thread currently owns the bus. With
-        // refetch the DL status is re-read from the wire first (live refresh);
-        // at connect time bus.init() has already populated it.
-        TopologyInfo computeTopology(Bus& bus, bool refetch)
+        // Read each slave's DL_STATUS port bits and DC receive times, and derive the
+        // parent/child tree with its ports (getTopology). Runs on whichever thread
+        // currently owns the bus. With refetch the DL status is re-read from the wire
+        // first (live refresh); at connect time bus.init() has already populated it.
+        // Receive times are only latched while the bus is idle: while it cycles a
+        // latch would disturb a running DC ring measurement and eat into the cycle.
+        TopologyInfo computeTopology(Bus& bus, bool refetch, bool cycling)
         {
             TopologyInfo info;
             auto& slaves = bus.slaves();
@@ -82,6 +84,32 @@ namespace kickcat::kickui
                     bus.sendGetDLStatus(slave, [](DatagramState const&){});
                 }
                 bus.processAwaitingFrames();
+            }
+            if (cycling)
+            {
+                info.timing = "Ports from the receive times of the last refresh at PRE-OP or below: "
+                              "refresh there after rewiring a slave.";
+            }
+            else
+            {
+                try
+                {
+                    bus.fetchReceivedTimes();
+                }
+                catch (std::exception const& e)
+                {
+                    // Half-updated times would describe neither wiring: drop them all.
+                    for (auto& slave : slaves)
+                    {
+                        for (auto& t : slave.dc_received_time)
+                        {
+                            t = 0ns;
+                        }
+                        slave.dc_ecat_received_time = 0ns;
+                    }
+                    info.timing = std::string("DC receive times unavailable (") + e.what()
+                                + "): slaves are taken as entered through port 0 wherever that fits the scan.";
+                }
             }
 
             std::unordered_map<uint16_t, TopologyLink> parents;
@@ -111,6 +139,9 @@ namespace kickcat::kickui
                 if (it != parents.end())
                 {
                     node.parent_address = it->second.parent;
+                    node.parent_port    = it->second.parent_port;
+                    node.entry_port     = it->second.entry_port;
+                    node.ambiguous      = it->second.ambiguous;
                 }
                 node.open_ports = slave.countOpenPorts();
 
@@ -695,7 +726,7 @@ namespace kickcat::kickui
                     devices.push_back(std::move(dev));
                 }
 
-                TopologyInfo topo = computeTopology(*bus, false);
+                TopologyInfo topo = computeTopology(*bus, false, false);
 
                 {
                     LockGuard lock(mtx_);
@@ -2085,7 +2116,7 @@ namespace kickcat::kickui
         {
             return;
         }
-        TopologyInfo info = computeTopology(*bus_, true);  // re-read DL status from the wire
+        TopologyInfo info = computeTopology(*bus_, true, rt_running_);  // re-read DL status from the wire
         LockGuard lock(topo_mtx_);
         topology_ = std::move(info);
     }

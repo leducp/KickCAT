@@ -15,6 +15,19 @@ namespace kickcat::kickui
         PortRouting r;
         r.upstream.assign(N, -1);
         r.parent_port.assign(N, -1);
+        if (topo.valid)
+        {
+            for (int i = 0; i < N; ++i)
+            {
+                r.upstream[i] = topo.nodes[i].entry_port;
+                if (topo.nodes[i].parent_address != topo.nodes[i].address)
+                {
+                    r.parent_port[i] = topo.nodes[i].parent_port;
+                }
+            }
+            return r;
+        }
+        // No tree: guess from the communicating ports, in processing order.
         for (int i = 0; i < N; ++i)
         {
             for (int p = 0; p < 4; ++p)
@@ -196,7 +209,7 @@ namespace kickcat::kickui
         auto children = children_of;    // local, sortable copy
         for (auto& entry : children)
         {
-            std::sort(entry.second.begin(), entry.second.end(),
+            std::stable_sort(entry.second.begin(), entry.second.end(),
                       [&](int a, int b) { return portRank(routing.parent_port[a]) < portRank(routing.parent_port[b]); });
         }
 
@@ -261,28 +274,57 @@ namespace kickcat::kickui
         // the child's upstream port is not communicating (broken / redundant).
         auto cableColor = [&](int child) -> ImU32
         {
-            if (topo.nodes[child].port_com[upstream(child)]) { return ImGui::GetColorU32(ImVec4(0.45f, 0.72f, 0.55f, 1.0f)); }
-            return ImGui::GetColorU32(COLOR_RED);
+            if (not topo.nodes[child].port_com[upstream(child)])
+            {
+                return ImGui::GetColorU32(COLOR_RED);
+            }
+            if (topo.nodes[child].ambiguous)
+            {
+                return color::WARN;
+            }
+            return ImGui::GetColorU32(ImVec4(0.45f, 0.72f, 0.55f, 1.0f));
         };
         // Collect each cable's polyline + its SIM slave endpoints so a right-click
         // can hit-test it and break/heal the wire. Master end = -1 (the tap link is
         // not a sim node, so it can't be broken).
         struct Cable
         {
-            int    a = -1;   // sim slave index (-1 = master)
-            int    b = -1;
-            ImVec2 p[4];
+            int a = -1;   // sim slave index (-1 = master)
+            int b = -1;
+            std::vector<ImVec2> p;
         };
         std::vector<Cable> cables;
 
         // Each cable leaves the parent's actual port face, runs to the child's
         // entry-port face via short stubs. Children are placed on the side
         // their port faces (above), so these stay short and don't cross.
-        auto drawCable = [&](ImVec2 from_face, ImVec2 from_stub, ImVec2 to_stub, ImVec2 to_face, ImU32 c)
+        // A stub facing away from the other end goes around its own box, not through it: a
+        // parent's top port on the right side, a child's bottom port on the left, so the two
+        // detours of a reversed slave never share a lane.
+        auto route = [&](ImVec2 ptl, int pp, ImVec2 ctl, int cp) -> std::vector<ImVec2>
         {
-            dl->AddLine(from_face, from_stub, c, 2.0f);
-            dl->AddLine(from_stub, to_stub, c, 2.0f);
-            dl->AddLine(to_stub, to_face, c, 2.0f);
+            std::vector<ImVec2> pts{portPt(ptl, pp), portStub(ptl, pp)};
+            bool const child_below = ctl.y > ptl.y;
+            if (child_below and (pp == 0))
+            {
+                float const side = ptl.x + BOX + 16.0f;
+                pts.push_back(ImVec2(side, pts.back().y));
+                pts.push_back(ImVec2(side, ptl.y + BOX + 14.0f));
+            }
+            ImVec2 const to_stub = portStub(ctl, cp);
+            if (child_below and (cp == 1))
+            {
+                float const side = ctl.x - 16.0f;
+                pts.push_back(ImVec2(side, pts.back().y));
+                pts.push_back(ImVec2(side, to_stub.y));
+            }
+            pts.push_back(to_stub);
+            pts.push_back(portPt(ctl, cp));
+            return pts;
+        };
+        auto drawCable = [&](std::vector<ImVec2> const& pts, ImU32 c)
+        {
+            dl->AddPolyline(pts.data(), static_cast<int>(pts.size()), c, ImDrawFlags_None, 2.0f);
         };
         // Red X at a broken cable's midpoint so the break LOCATION is unmistakable.
         ImU32 const red = ImGui::GetColorU32(COLOR_RED);
@@ -299,11 +341,20 @@ namespace kickcat::kickui
         {
             ImVec2 rtl = boxTL(col[r], row[r]);
             int up = upstream(r);
-            ImVec2 mf{master_tl.x + BOX * 0.5f, master_tl.y + BOX};
-            ImVec2 ms{master_tl.x + BOX * 0.5f, master_tl.y + BOX + 14.0f};
-            drawCable(mf, ms, portStub(rtl, up), portPt(rtl, up), cableColor(r));
-            cables.push_back(Cable{-1, label(topo.nodes[r].index), {mf, ms, portStub(rtl, up), portPt(rtl, up)}});
-            if (not topo.nodes[r].port_com[up]) { markBreak(ms, portStub(rtl, up)); }
+            // The first root hangs off the master's bottom face; a second one (the tail of a
+            // broken redundancy ring, on the other NIC) off its right face.
+            int master_face = 1;
+            if (r != roots.front())
+            {
+                master_face = 3;
+            }
+            std::vector<ImVec2> pts = route(master_tl, master_face, rtl, up);
+            drawCable(pts, cableColor(r));
+            if (not topo.nodes[r].port_com[up])
+            {
+                markBreak(pts[1], pts[pts.size() - 2]);
+            }
+            cables.push_back(Cable{-1, label(topo.nodes[r].index), std::move(pts)});
         }
         for (int i = 0; i < N; ++i)
         {
@@ -323,9 +374,13 @@ namespace kickcat::kickui
                 {
                     c = red;
                 }
-                drawCable(portPt(ptl, pp), portStub(ptl, pp), portStub(ctl, cp), portPt(ctl, cp), c);
-                cables.push_back(Cable{sa, sb, {portPt(ptl, pp), portStub(ptl, pp), portStub(ctl, cp), portPt(ctl, cp)}});
-                if (down) { markBreak(portStub(ptl, pp), portStub(ctl, cp)); }
+                std::vector<ImVec2> pts = route(ptl, pp, ctl, cp);
+                drawCable(pts, c);
+                if (down)
+                {
+                    markBreak(pts[1], pts[pts.size() - 2]);
+                }
+                cables.push_back(Cable{sa, sb, std::move(pts)});
             }
         }
 
@@ -408,10 +463,24 @@ namespace kickcat::kickui
                             ImGui::GetColorU32(ImVec4(0.05f, 0.05f, 0.05f, 1.0f)), pn);
             }
 
+            if (n.ambiguous)
+            {
+                dl->AddText(ImVec2(tl.x + BOX - 12.0f, tl.y + 3.0f), color::WARN, "?");
+            }
             if (hovered)
             {
-                ImGui::SetTooltip("S%d  @%u  %s\nopen ports: %d  (click to select)",
-                                  label(n.index), n.address, n.name.c_str(), n.open_ports);
+                std::string extra;
+                if (n.entry_port > 0)
+                {
+                    extra += "\nentered through port " + std::to_string(n.entry_port) + ", not 0";
+                }
+                if (n.ambiguous)
+                {
+                    extra += "\nanother wiring matches the scan: this link may be placed wrong"
+                             "\n(for example a slave without DC receive times cannot tell its IN from its OUT)";
+                }
+                ImGui::SetTooltip("S%d  @%u  %s\nopen ports: %d  (click to select)%s",
+                                  label(n.index), n.address, n.name.c_str(), n.open_ports, extra.c_str());
             }
         }
 
@@ -441,7 +510,7 @@ namespace kickcat::kickui
             float best_d2 = 100.0f;   // (10 px)^2 pick radius
             for (int ci = 0; ci < static_cast<int>(cables.size()); ++ci)
             {
-                for (int s = 0; s < 3; ++s)
+                for (size_t s = 0; s + 1 < cables[ci].p.size(); ++s)
                 {
                     float d2 = segDist2(m, cables[ci].p[s], cables[ci].p[s + 1]);
                     if (d2 < best_d2)
@@ -640,6 +709,23 @@ namespace kickcat::kickui
         if (not topo.valid and not topo.error.empty())
         {
             ImGui::TextColored(COLOR_YELLOW, "Tree incomplete: %s", topo.error.c_str());
+        }
+        if (not topo.timing.empty())
+        {
+            ImGui::TextColored(COLOR_YELLOW, "%s", topo.timing.c_str());
+        }
+        int ambiguous = 0;
+        for (TopologyNode const& node : topo.nodes)
+        {
+            if (node.ambiguous)
+            {
+                ambiguous += 1;
+            }
+        }
+        if (ambiguous > 0)
+        {
+            ImGui::TextColored(COLOR_YELLOW, "%d link(s) in amber could be wired another way: the scan and the "
+                                             "receive times also fit another wiring (hover a slave for details).", ambiguous);
         }
 
         // children_of[parent_address] = node indices whose parent is that
