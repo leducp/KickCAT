@@ -77,7 +77,7 @@ namespace kickcat::kickui
         for (int i = 0; i < static_cast<int>(IM_ARRAYSIZE(items)); ++i)
         {
             if (i > 0) { ImGui::SameLine(0.0f, 12.0f); }
-            ImGui::TextColored(items[i].color, "\xe2\x97\x8f");   // filled circle
+            dot(ImGui::ColorConvertFloat4ToU32(items[i].color));
             ImGui::SameLine(0.0f, 4.0f);
             ImGui::TextUnformatted(items[i].label);
         }
@@ -352,7 +352,7 @@ namespace kickcat::kickui
             if (ImGui::BeginPopupContextItem("##esm"))
             {
                 session_->select(n.index);
-                ImGui::TextDisabled("S%d \xe2\x86\x92 state", label(n.index));
+                ImGui::TextDisabled("S%d state", label(n.index));
                 ImGui::Separator();
                 auto& devs = session_->devices();
                 if ((n.index >= 0) and (n.index < static_cast<int>(devs.size())))
@@ -469,7 +469,7 @@ namespace kickcat::kickui
             }
             else
             {
-                ImGui::TextDisabled("Link S%d \xe2\x80\x94 S%d", link_ctx_a_, link_ctx_b_);
+                ImGui::TextDisabled("Link S%d - S%d", link_ctx_a_, link_ctx_b_);
                 ImGui::Separator();
                 if (linkBroken(link_ctx_a_, link_ctx_b_))
                 {
@@ -592,7 +592,7 @@ namespace kickcat::kickui
             exportText(topo);
         }
         ImGui::SameLine();
-        ImGui::TextDisabled("master POV \xe2\x80\x94 DL_STATUS port links");
+        ImGui::TextDisabled("master view, from the DL status port links");
         if (not export_msg_.empty())
         {
             ImGui::TextDisabled("%s", export_msg_.c_str());
@@ -623,13 +623,13 @@ namespace kickcat::kickui
             for (auto const& pr : *sim.broken_links)
             {
                 if (not inj.empty()) { inj += ", "; }
-                inj += "S" + std::to_string(pr.first) + "\xe2\x80\x94S" + std::to_string(pr.second);
+                inj += "S" + std::to_string(pr.first) + "-S" + std::to_string(pr.second);
             }
             ImGui::TextColored(COLOR_RED, "Broken link(s): %s", inj.c_str());
         }
         if (not broken.empty())
         {
-            ImGui::TextColored(COLOR_RED, "No link on: %s  (break upstream \xe2\x80\x94 see red cable below)", broken.c_str());
+            ImGui::TextColored(COLOR_RED, "No link on: %s  (break upstream: see the red cable below)", broken.c_str());
         }
 
         if (topo.nodes.empty())

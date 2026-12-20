@@ -64,7 +64,7 @@ namespace kickcat::kickui
             return;
         }
         SlaveSnapshot const& ss = snap->slaves[device.index];
-        pdoBytes("Input  (TxPDO, slave \xe2\x86\x92 master)", ss.in_raw);
-        pdoBytes("Output (RxPDO, master \xe2\x86\x92 slave)", ss.out_raw);
+        pdoBytes("Input  (TxPDO, slave to master)", ss.in_raw);
+        pdoBytes("Output (RxPDO, master to slave)", ss.out_raw);
     }
 }

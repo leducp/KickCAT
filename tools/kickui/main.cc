@@ -714,13 +714,13 @@ namespace kickcat::kickui
             double const max_us = sim_last_stats_.max_ns / 1000.0;
             double const avg_us = sim_last_stats_.avg_ns / 1000.0;
             ImGui::Text("frame timing (n=%llu)", static_cast<unsigned long long>(sim_last_stats_.window));
-            ImGui::Text("  min %.1f  max %.1f  avg %.1f \xc2\xb5s  (jitter \xc2\xb1%.1f)",
+            ImGui::Text("  min %.1f  max %.1f  avg %.1f us  (jitter +/-%.1f)",
                         min_us, max_us, avg_us, (max_us - min_us) / 2.0);
 
             if (not sim_avg_history_.empty())
             {
                 char overlay[32];
-                std::snprintf(overlay, sizeof(overlay), "avg %.0f \xc2\xb5s", avg_us);
+                std::snprintf(overlay, sizeof(overlay), "avg %.0f us", avg_us);
                 ImGui::PlotLines("##sim_avg", sim_avg_history_.data(),
                                  static_cast<int>(sim_avg_history_.size()),
                                  0, overlay, FLT_MAX, FLT_MAX, ImVec2(px(220.0f), px(40.0f)));
@@ -783,11 +783,11 @@ namespace kickcat::kickui
                     ImGui::SameLine();
                     if (ports[i] >= 0)
                     {
-                        ImGui::TextDisabled("\xe2\x86\x92 S%d port %d", s.parent, ports[i]);
+                        ImGui::TextDisabled("-> S%d port %d", s.parent, ports[i]);
                     }
                     else
                     {
-                        ImGui::TextColored(COLOR_RED, "\xe2\x86\x92 S%d (no free port!)", s.parent);
+                        ImGui::TextColored(COLOR_RED, "-> S%d (no free port!)", s.parent);
                     }
                 }
                 ImGui::PopID();
@@ -862,7 +862,7 @@ namespace kickcat::kickui
 
             if (running)
             {
-                ImGui::TextColored(COLOR_GREEN, "\xe2\x97\x8f simulator running (pid %d)", sim_proc_.pid());
+                ImGui::TextColored(COLOR_GREEN, "Simulator running (pid %d)", sim_proc_.pid());
                 renderSimStats();
                 if (ImGui::Button("Stop simulator")) { stopSimulator(); }
             }

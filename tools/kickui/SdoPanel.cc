@@ -353,7 +353,7 @@ namespace kickcat::kickui
             {
                 // The scan was aborted (e.g. Back-to-PRE-OP mid-scan): say so instead
                 // of showing the partial count as if it were the whole dictionary.
-                ImGui::TextColored(COLOR_YELLOW, "%d / %d objects (incomplete \xe2\x80\x94 re-scan)",
+                ImGui::TextColored(COLOR_YELLOW, "%d / %d objects (incomplete: scan again)",
                                    scan.count, scan.total);
             }
             else
