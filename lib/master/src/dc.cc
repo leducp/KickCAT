@@ -643,6 +643,11 @@ namespace kickcat
             dc_error("DC sync status: datagram %s\n", toString(state));
         };
 
+        if (dc_slave_ == nullptr)
+        {
+            return false;
+        }
+
         sendDCSyncCheck(error);
         link_->processDatagrams();
 

@@ -31,7 +31,7 @@ namespace kickcat
     {
         SYNCHRONIZED,       // every DC slave read back a time difference within the threshold
         NOT_SYNCHRONIZED,   // at least one DC slave read back a time difference above the threshold
-        UNKNOWN,            // no time difference above the threshold, but at least one read failed
+        UNKNOWN,            // no time difference above the threshold, but at least one read failed (or none was sent)
     };
 
     class Bus
@@ -156,6 +156,7 @@ namespace kickcat
 
         /// \brief  Evaluate the time differences read by the last sendDCSyncCheck().
         /// \param  threshold  Maximum acceptable time difference in nanoseconds
+        /// \param  log_all    Log every slave's time difference, not only the ones above the threshold
         /// \return NOT_SYNCHRONIZED if a slave is above the threshold, even when other reads failed,
         ///         or if DC is not enabled. Otherwise UNKNOWN if a read failed, else SYNCHRONIZED.
         DCSyncStatus processDCSyncCheck(nanoseconds threshold = 1000ns, bool log_all = false);

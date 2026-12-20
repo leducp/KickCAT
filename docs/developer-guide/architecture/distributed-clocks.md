@@ -181,8 +181,9 @@ a `DCSyncStatus`:
 - `UNKNOWN` when no value exceeds the threshold but a read failed.
 - `SYNCHRONIZED` when every value is within the threshold.
 
-A lost frame gives `UNKNOWN`, not `NOT_SYNCHRONIZED`, so the `error` callback can
-stay empty.
+A lost frame never gives `NOT_SYNCHRONIZED` on its own: with no drift elsewhere it gives
+`UNKNOWN`, so the `error` callback can be a no-op lambda (an empty `std::function`
+throws when a datagram fails).
 
 `Bus::isDCSynchronized(threshold)` does both in one blocking call, but returns false
 for a lost frame and a drift alike. It is deprecated.

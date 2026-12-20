@@ -413,6 +413,25 @@ TEST_F(DcBusTest, is_dc_synchronized_lost_frame_returns_false_without_throwing)
     EXPECT_NO_THROW(result = bus_->isDCSynchronized(10us));
     EXPECT_FALSE(result);
 }
+
+
+TEST_F(DcBusTest, is_dc_synchronized_without_dc_leaves_queued_datagrams_alone)
+{
+    createSlaves(2, 100ns);
+    initBus();
+
+    bool processed = false;
+    auto process = [&processed](DatagramHeader const*, uint8_t const*, uint16_t)
+    {
+        processed = true;
+        return DatagramState::OK;
+    };
+    link_->addDatagram(Command::BRD, createAddress(0, reg::TYPE), nullptr, 1, process, noop);
+
+    EXPECT_FALSE(bus_->isDCSynchronized(10us));
+    EXPECT_FALSE(processed);
+    link_->processDatagrams();
+}
 #pragma GCC diagnostic pop
 
 
