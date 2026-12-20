@@ -17,10 +17,13 @@ namespace kickcat
         constexpr uint16_t TEMPORARY_LOOP = 1 << 1;    // ESC DL control 0x0100[1]
         constexpr uint8_t PORT_ORDER[4] = {0, 3, 1, 2};
         constexpr uint16_t SPEED_COUNTER_START = 0x1000;
-        // Break handling datagrams appended to one cycle: one frame at most.
+        // Break handling datagrams appended to one cycle, delay writes first, then the measurement: one frame at most.
         constexpr int RING_DATAGRAMS_PER_CYCLE = MAX_ETHERCAT_DATAGRAMS;
         constexpr uint8_t RING_WRITE_ATTEMPTS = 8;          // at full rate, then one attempt per backoff period
         constexpr uint32_t RING_WRITE_BACKOFF = 64;
+        constexpr uint8_t RING_READ_ATTEMPTS = 4;
+        constexpr uint8_t READ_DL_STATUS = 1 << 0;
+        constexpr uint8_t READ_RECEIVE_TIMES = 1 << 1;
 
         // A slave fed by the other master port than the reference may pass the frame before the reference does: its
         // delay would be negative, which the ESC datasheet gives no meaning to (sec. II 2.15.2.3). The relayed time,
@@ -103,6 +106,7 @@ namespace kickcat
         dc_ring_split_applied_ = {};
         dc_ring_split_previous_ = {};
         dc_ring_count_ = 0;
+        dc_measure_phase_ = RingMeasure::IDLE;
         dc_delays_pending_ = false;
 
         // A previous measurement that could not reopen its port left the ring looking broken.
@@ -170,9 +174,16 @@ namespace kickcat
             dc_delay_target_.push_back(slave.delay);
         }
         dc_delay_written_ = dc_delay_target_;
+        dc_measure_.assign(slaves_.size(), Slave{});
+        dc_measured_.assign(slaves_.size(), Slave{});
+        dc_measured_index_.reserve(slaves_.size());
         dc_scratch_delays_.reserve(slaves_.size());
         dc_scratch_tail_.reserve(slaves_.size());
         dc_scratch_relayed_.reserve(slaves_.size());
+        dc_measure_tail_.reserve(slaves_.size());
+        dc_measure_mode_.reserve(slaves_.size());
+        dc_measure_reads_.reserve(slaves_.size());
+        dc_measure_attempts_.reserve(slaves_.size());
         dc_delay_attempts_.assign(slaves_.size(), 0);
         dc_delay_cursor_ = 0;
         dc_delay_sent_ = dc_delay_target_;
@@ -284,7 +295,7 @@ namespace kickcat
         broadcastWrite(reg::DC_RECEIVE_TIME_LATCH_MODE, &latch_mode, sizeof(latch_mode));
 
         uint8_t dummy = 0;
-        broadcastWrite(reg::DC_RECEIVED_TIME, &dummy, 1);
+        dc_latch_count_ = broadcastWrite(reg::DC_RECEIVED_TIME, &dummy, 1);
 
         for (auto& slave : slaves_)
         {
@@ -951,6 +962,7 @@ namespace kickcat
         watchRing();
         int budget = std::min(RING_DATAGRAMS_PER_CYCLE, link_->freeDatagramSlots());
         writeRingDelays(budget);
+        remeasureRing(budget);
     }
 
 
@@ -964,6 +976,7 @@ namespace kickcat
                 // Healed: back to the delays measured on the closed ring. Without them (ring open at enableDC()), the
                 // closed ring needs a port closed to be measured, which is enableDC()'s job: the delays stay.
                 dc_ring_open_ = false;
+                dc_measure_phase_ = RingMeasure::IDLE;
                 if (dc_reverse_.empty())
                 {
                     dc_warning("Redundancy ring closed: DC delays measured on the open ring until enableDC() runs again\n");
@@ -1005,6 +1018,7 @@ namespace kickcat
 
         dc_ring_open_ = true;
         dc_ring_split_applied_ = split;
+        dc_measure_tail_.clear();
         if (adds_up and dc_ring_locator_.usable())
         {
             auto const cut = dc_ring_locator_.locate(split.from_nominal, split.from_redundancy);
@@ -1014,9 +1028,14 @@ namespace kickcat
             }
             else
             {
-                dc_warning("Redundancy ring break: no cut fits the working counters, delays left unchanged\n");
+                dc_info("Redundancy ring break: no cut fits the working counters, waiting for the measurement\n");
             }
         }
+        dc_measure_phase_ = RingMeasure::LATCH_MODE;
+        dc_measure_mode_done_ = false;
+        dc_measure_mode_.assign(slaves_.size(), 0);
+        dc_measure_latched_ = false;
+        dc_latch_previous_ = -1;
     }
 
 
@@ -1140,7 +1159,250 @@ namespace kickcat
         }
         dc_prefill_shift_target_ = shiftRelayedDelays(delays, relayed);
         dc_delay_target_.assign(delays.begin(), delays.end());
+        dc_measure_tail_.assign(tail.begin(), tail.end());
         dc_delay_attempts_.assign(n, 0);
+        dc_delays_pending_ = true;
+    }
+
+
+    void Bus::remeasureRing(int& budget)
+    {
+        std::size_t const n = slaves_.size();
+        switch (dc_measure_phase_)
+        {
+            case RingMeasure::IDLE:
+            {
+                return;
+            }
+            case RingMeasure::LATCH_MODE:
+            {
+                // Receive time latch mode per side (ESC datasheet sec. I 9.1.2.1, ET1200): processing direction from
+                // the nominal port, forwarding direction from the redundancy port. Unknown sides stay processing.
+                // Each write is repeated until its frame comes back; the latch waits for all of them.
+                if (not dc_measure_mode_done_)
+                {
+                    if (budget == 0)
+                    {
+                        return;
+                    }
+                    --budget;
+                    uint8_t const processing = PROCESSING_DIRECTION;
+                    auto done = [this](DatagramHeader const*, uint8_t const*, uint16_t)
+                    {
+                        dc_measure_mode_done_ = true;
+                        return DatagramState::OK;
+                    };
+                    link_->addDatagram(Command::BWR, createAddress(0, reg::DC_RECEIVE_TIME_LATCH_MODE), &processing,
+                                       sizeof(processing), done, ignored);
+                    return;
+                }
+
+                bool pending = false;
+                for (std::size_t i = 0; (i < n) and (not dc_measure_tail_.empty()); ++i)
+                {
+                    if ((not dc_measure_tail_[i]) or dc_measure_mode_[i])
+                    {
+                        continue;
+                    }
+                    pending = true;
+                    if (budget == 0)
+                    {
+                        continue;
+                    }
+                    --budget;
+                    uint8_t const forwarding = FORWARDING_DIRECTION;
+                    auto done = [this, i](DatagramHeader const*, uint8_t const*, uint16_t)
+                    {
+                        dc_measure_mode_[i] = 1;
+                        return DatagramState::OK;
+                    };
+                    link_->addDatagram(Command::FPWR, createAddress(slaves_[i].address, reg::DC_RECEIVE_TIME_LATCH_MODE),
+                                       &forwarding, sizeof(forwarding), done, ignored);
+                }
+                if (not pending)
+                {
+                    dc_measure_phase_ = RingMeasure::LATCH;
+                    remeasureRing(budget);
+                }
+                return;
+            }
+            case RingMeasure::LATCH:
+            {
+                // Every slave must have latched, the copies adding up to the latch of the measurement in enableDC(),
+                // or to the same count twice in a row (slaves gone): a copy lost leaves its side with older times.
+                if (dc_measure_latched_)
+                {
+                    dc_measure_reads_.assign(n, 0);
+                    dc_measure_attempts_.assign(n, 0);
+                    dc_measure_phase_ = RingMeasure::READ;
+                    remeasureRing(budget);
+                    return;
+                }
+
+                // In the cyclic frame, as ETG.1500 5.13.2 does for the continuous propagation delay measurement.
+                if (budget == 0)
+                {
+                    return;
+                }
+                --budget;
+                uint8_t const latch = 0;
+                auto seen = [this](DatagramHeader const*, uint8_t const*, uint16_t wkc)
+                {
+                    dc_measure_latched_ = (wkc == dc_latch_count_) or (wkc == dc_latch_previous_);
+                    dc_latch_previous_ = wkc;
+                    return DatagramState::OK;
+                };
+                link_->addDatagram(Command::BWR, createAddress(0, reg::DC_RECEIVED_TIME), &latch, sizeof(latch),
+                                   seen, ignored);
+                return;
+            }
+            case RingMeasure::READ:
+            {
+                break;
+            }
+        }
+
+        // Each read is a datagram of its own: any free slot moves the measurement on.
+        constexpr uint8_t ALL_READ = READ_DL_STATUS | READ_RECEIVE_TIMES;
+        bool pending = false;
+        for (std::size_t i = 0; i < n; ++i)
+        {
+            if ((dc_measure_reads_[i] == ALL_READ) or (dc_measure_attempts_[i] >= RING_READ_ATTEMPTS))
+            {
+                continue;
+            }
+            pending = true;
+            if (budget == 0)
+            {
+                continue;
+            }
+
+            auto status = [this, i](DatagramHeader const*, uint8_t const* data, uint16_t wkc)
+            {
+                if (wkc == 1)
+                {
+                    std::memcpy(&dc_measure_[i].dl_status, data, sizeof(DLStatus));
+                    dc_measure_reads_[i] |= READ_DL_STATUS;
+                }
+                return DatagramState::OK;
+            };
+            auto times = [this, i](DatagramHeader const*, uint8_t const* data, uint16_t wkc)
+            {
+                // Without DC an ESC has no DC register (ESC datasheet sec. I 17.3), a 2-port one not even the receive
+                // times (sec. I 9.1.2): it is timed as wire.
+                if ((wkc == 0) and (not slaves_[i].isDCSupport()))
+                {
+                    Slave& slave = dc_measure_[i];
+                    std::fill(std::begin(slave.dc_received_time), std::end(slave.dc_received_time), 0ns);
+                    slave.dc_ecat_received_time = 0ns;
+                    dc_measure_reads_[i] |= READ_RECEIVE_TIMES;
+                    return DatagramState::OK;
+                }
+                if (wkc == 1)
+                {
+                    Slave& slave = dc_measure_[i];
+                    for (int port = 0; port < 4; ++port)
+                    {
+                        uint32_t raw = 0;
+                        std::memcpy(&raw, data + port * sizeof(uint32_t), sizeof(uint32_t));
+                        slave.dc_received_time[port] = nanoseconds(raw);
+                    }
+                    uint64_t ecat = 0;
+                    std::memcpy(&ecat, data + (reg::DC_ECAT_RECEIVED_TIME - reg::DC_RECEIVED_TIME), sizeof(ecat));
+                    slave.dc_ecat_received_time = nanoseconds(ecat);
+                    dc_measure_reads_[i] |= READ_RECEIVE_TIMES;
+                }
+                return DatagramState::OK;
+            };
+            static_assert(sizeof(status) <= 2 * sizeof(void*), "kept within std::function's inline storage");
+            static_assert(sizeof(times) <= 2 * sizeof(void*), "kept within std::function's inline storage");
+            if (not (dc_measure_reads_[i] & READ_DL_STATUS))
+            {
+                --budget;
+                link_->addDatagram(Command::FPRD, createAddress(slaves_[i].address, reg::ESC_DL_STATUS), nullptr,
+                                   sizeof(DLStatus), status, ignored);
+            }
+            if ((budget > 0) and (not (dc_measure_reads_[i] & READ_RECEIVE_TIMES)))
+            {
+                --budget;
+                ++dc_measure_attempts_[i];
+                link_->addDatagram(Command::FPRD, createAddress(slaves_[i].address, reg::DC_RECEIVED_TIME), nullptr,
+                                   reg::DC_SYSTEM_TIME_OFFSET - reg::DC_RECEIVED_TIME, times, ignored);
+            }
+        }
+
+        if (not pending)
+        {
+            dc_measure_phase_ = RingMeasure::IDLE;
+            applyRingMeasurement();
+        }
+    }
+
+
+    void Bus::applyRingMeasurement()
+    {
+        // The slaves that answered, in scan order: the head processing order, then the redundancy side's. Only the
+        // fields the bus tree and the frame walk use are copied, into buffers sized at enableDC().
+        std::size_t count = 0;
+        for (std::size_t i = 0; i < slaves_.size(); ++i)
+        {
+            if (dc_measure_reads_[i] == (READ_DL_STATUS | READ_RECEIVE_TIMES))
+            {
+                ++count;
+            }
+        }
+        dc_measured_.resize(count);
+        dc_measured_index_.clear();
+        std::size_t reference = slaves_.size();
+        for (std::size_t i = 0; i < slaves_.size(); ++i)
+        {
+            if (dc_measure_reads_[i] != (READ_DL_STATUS | READ_RECEIVE_TIMES))
+            {
+                continue;
+            }
+            if (&slaves_[i] == dc_slave_)
+            {
+                reference = dc_measured_index_.size();
+            }
+            Slave& measured = dc_measured_[dc_measured_index_.size()];
+            measured.address = slaves_[i].address;
+            measured.esc = slaves_[i].esc;
+            measured.dl_status = dc_measure_[i].dl_status;
+            std::copy(std::begin(dc_measure_[i].dc_received_time), std::end(dc_measure_[i].dc_received_time),
+                      std::begin(measured.dc_received_time));
+            measured.dc_ecat_received_time = dc_measure_[i].dc_ecat_received_time;
+            dc_measured_index_.push_back(i);
+        }
+        if (reference == slaves_.size())
+        {
+            dc_error("Redundancy ring break: reference clock out of reach, measured delays not applied\n");
+            return;
+        }
+
+        std::vector<DcPassTiming> timings;
+        try
+        {
+            timings = timeReceivedTimes(dc_measured_);
+        }
+        catch (Error const& e)
+        {
+            dc_error("Redundancy ring break: %s, measured delays not applied\n", e.what());
+            return;
+        }
+
+        std::vector<nanoseconds>& delays = dc_scratch_delays_;
+        std::vector<bool>& timed = dc_scratch_tail_;
+        dc_prefill_shift_target_ = delaysFromReference(dc_measured_, timings, reference, delays, timed,
+                                                       dc_scratch_relayed_);
+        for (std::size_t m = 0; m < dc_measured_.size(); ++m)
+        {
+            if (timed[m])
+            {
+                dc_delay_target_[dc_measured_index_[m]] = delays[m];
+                dc_info("DC slave %d delay is %" PRId64 " on the broken ring\n", dc_measured_[m].address, delays[m].count());
+            }
+        }
+        dc_delay_attempts_.assign(slaves_.size(), 0);
         dc_delays_pending_ = true;
     }
 

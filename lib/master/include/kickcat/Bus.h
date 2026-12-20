@@ -151,8 +151,9 @@ namespace kickcat
         ///          master clock: slaves cut from the reference clock by a ring break receive the redundancy copy
         ///          without the reference read and keep tracking the reference time from it.
         ///          On a redundancy ring measured by enableDC(), the working counters of the two FRMW copies tell
-        ///          where the ring broke: the delays precomputed for that cut are written through datagrams appended
-        ///          to the following cycles. A heal writes the delays of the closed ring back.
+        ///          where the ring broke: the delays precomputed for that cut are written at once, then the receive
+        ///          times of the broken ring are measured and the delays corrected, all through datagrams appended to
+        ///          the following cycles. A heal writes the delays of the closed ring back.
         ///          Called cyclically during process data exchange, and repeatedly (15 000 times) during
         ///          static drift compensation at DC initialization.
         /// \param  error  Callback invoked when a datagram error occurs
@@ -328,6 +329,8 @@ namespace kickcat
         void watchRing();
         std::size_t ringCutIndex(RingCut const& cut) const;
         void applyRingCut(std::size_t cut);
+        void remeasureRing(int& budget);
+        void applyRingMeasurement();
         void writeRingDelays(int& budget);
 
         std::shared_ptr<AbstractLink> link_;
@@ -422,9 +425,28 @@ namespace kickcat
         bool dc_ring_{false};                         // a redundancy ring, closed or open, at enableDC()
         bool dc_ring_open_{false};                    // the delay targets describe the broken ring
 
+        enum class RingMeasure : uint8_t
+        {
+            IDLE,
+            LATCH_MODE,
+            LATCH,
+            READ,
+        };
+        RingMeasure dc_measure_phase_{RingMeasure::IDLE};
+        std::vector<bool> dc_measure_tail_;           // slaves fed by the redundancy port, empty when the cut is unknown
+        bool dc_measure_mode_done_{false};            // latch mode reset on every slave
+        std::vector<uint8_t> dc_measure_mode_;        // per slave: forwarding latch mode written
+        bool dc_measure_latched_{false};
+        uint16_t dc_latch_count_{0};                  // slaves latching the receive times in enableDC()
+        int32_t dc_latch_previous_{-1};
+        std::vector<Slave> dc_measure_;               // DL status and receive times of the broken ring
+        std::vector<Slave> dc_measured_;              // the slaves that answered, for the bus tree
+        std::vector<std::size_t> dc_measured_index_;
         std::vector<nanoseconds> dc_scratch_delays_;  // break handling buffers, sized at enableDC()
         std::vector<bool> dc_scratch_tail_;
         std::vector<bool> dc_scratch_relayed_;
+        std::vector<uint8_t> dc_measure_reads_;       // per slave: answered reads (bit 0: DL status, bit 1: times)
+        std::vector<uint8_t> dc_measure_attempts_;
 
         std::vector<nanoseconds> dc_delay_target_;    // per slave system time delay the register shall hold
         std::vector<nanoseconds> dc_delay_written_;   // per slave system time delay the slave acknowledged
