@@ -21,6 +21,51 @@ namespace kickcat
             return 0;
         }
 
+        constexpr uint8_t LOOP_CLOSED = 0x3;
+        constexpr uint8_t LOST_PORT = 0xFF;
+
+        // Writes reaching the loop settings (0x0101): the processing order is rebuilt before the next frame.
+        bool writesLoopControl(DatagramHeader const* header)
+        {
+            switch (header->command)
+            {
+                case Command::NOP:
+                case Command::APRD:
+                case Command::FPRD:
+                case Command::BRD:
+                case Command::LRD:
+                case Command::LWR:
+                case Command::LRW:
+                {
+                    return false;
+                }
+                default:
+                {
+                    uint16_t const offset = static_cast<uint16_t>(header->address >> 16);
+                    return (offset <= reg::ESC_DL_PORT) and ((offset + header->len) > reg::ESC_DL_PORT);
+                }
+            }
+        }
+
+        // Physical access reaching the system time or its control loop (0x0910:0x0935).
+        bool samplesSystemTime(DatagramHeader const* header)
+        {
+            switch (header->command)
+            {
+                case Command::LRD:
+                case Command::LWR:
+                case Command::LRW:
+                {
+                    return false;
+                }
+                default:
+                {
+                    uint16_t const offset = static_cast<uint16_t>(header->address >> 16);
+                    return (offset <= reg::DC_SPEED_CNT_FILTER_DEPTH) and ((offset + header->len) > reg::DC_SYSTEM_TIME);
+                }
+            }
+        }
+
         // ESC datasheet sec. II 2.15.1.1: other writes to 0x0900 count the WKC without latching.
         bool latchesReceiveTimes(Command command)
         {
@@ -36,6 +81,7 @@ namespace kickcat
         : slaves_(std::move(slaves))
     {
         nodes_.resize(slaves_.size());
+        loop_.assign(slaves_.size(), 0);
         for (size_t i = 0; i < slaves_.size(); ++i)
         {
             nodes_[i].esc = slaves_[i];
@@ -109,6 +155,31 @@ namespace kickcat
         rebuild();
     }
 
+    void EmulatedNetwork::setMasterLinkState(bool redundancy, bool up)
+    {
+        size_t node = injection_node_;
+        uint8_t port = injection_port_;
+        if (redundancy)
+        {
+            node = redundancy_node_;
+            port = redundancy_port_;
+        }
+        nodes_[node].ports[port].up = up;
+        rebuild();
+    }
+
+    bool EmulatedNetwork::portOpen(size_t node, uint8_t p) const
+    {
+        // Auto close and open are taken as auto: neither the closed-wait state nor frames lost on an open port
+        // without link are modelled.
+        if (((loop_[node] >> (2 * p)) & 0x3) == LOOP_CLOSED)
+        {
+            return false;
+        }
+        Port const& port = nodes_[node].ports[p];
+        return (port.to_master or (port.peer_node != NO_NODE)) and port.up;
+    }
+
     bool EmulatedNetwork::walkFrame(size_t node, uint8_t entry_port, std::vector<Hop>& order,
                                     size_t& exit_node, uint8_t& exit_port, size_t& budget) const
     {
@@ -128,26 +199,33 @@ namespace kickcat
         {
             uint8_t p = PORT_ORDER[(start + k) % PORT_COUNT];
             Port const& port = nodes_[node].ports[p];
+            if (not portOpen(node, p))
+            {
+                if (p == 0)
+                {
+                    order.push_back({node, true}); // closed port 0 loops back through the EPU
+                }
+                continue;
+            }
             if (port.to_master)
             {
                 exit_node = node;
                 exit_port = p;
                 return true; // frame leaves the segment through the master port
             }
-            if (port.up and (port.peer_node != NO_NODE))
+            if (not portOpen(port.peer_node, port.peer_port))
             {
-                if (walkFrame(port.peer_node, port.peer_port, order, exit_node, exit_port, budget))
-                {
-                    return true;
-                }
-                if (p == 0)
-                {
-                    order.push_back({node, false}); // frame came back into port 0: EPU passage
-                }
+                exit_node = NO_NODE;
+                exit_port = LOST_PORT;
+                return true; // a closed port receives nothing: the frame is lost
             }
-            else if (p == 0)
+            if (walkFrame(port.peer_node, port.peer_port, order, exit_node, exit_port, budget))
             {
-                order.push_back({node, true}); // closed port 0 loops back through the EPU
+                return true;
+            }
+            if (p == 0)
+            {
+                order.push_back({node, false}); // frame came back into port 0: EPU passage
             }
         }
         return false; // frame leaves back through its entry port
@@ -177,11 +255,19 @@ namespace kickcat
         {
             uint8_t p = PORT_ORDER[(start + k) % PORT_COUNT];
             Port const& port = nodes_[node].ports[p];
-            if (port.to_master)
+            if (not portOpen(node, p))
             {
-                break; // frame leaves the segment: nothing downstream sees it
+                if (p == 0)
+                {
+                    epu_offset_[node] = t;   // closed port 0: loopback through the EPU
+                }
+                continue;
             }
-            if (port.up and (port.peer_node != NO_NODE) and (not visited[port.peer_node]))
+            if (port.to_master or (not portOpen(port.peer_node, port.peer_port)))
+            {
+                break; // frame leaves the segment or is lost: nothing downstream sees it
+            }
+            if (not visited[port.peer_node])
             {
                 t += CABLE_DELAY;
                 nanoseconds t_child_out = buildReceiveTimes(port.peer_node, port.peer_port, t, visited);
@@ -194,34 +280,30 @@ namespace kickcat
                 }
                 t += fwd;
             }
-            else if ((p == 0) and ((not port.up) or (port.peer_node == NO_NODE)))
-            {
-                epu_offset_[node] = t;       // closed port 0: loopback through the EPU
-            }
         }
         return t;
     }
 
     void EmulatedNetwork::computeDlStatus()
     {
-        for (auto& node : nodes_)
+        for (size_t i = 0; i < nodes_.size(); ++i)
         {
             uint16_t dl = 0;
             for (uint8_t p = 0; p < PORT_COUNT; ++p)
             {
-                Port const& port = node.ports[p];
-                bool linked = port.to_master or ((port.peer_node != NO_NODE) and port.up);
+                Port const& port = nodes_[i].ports[p];
+                bool linked = (port.to_master or (port.peer_node != NO_NODE)) and port.up;
                 if (linked)
                 {
                     dl |= static_cast<uint16_t>(1u << (4 + p));        // PL_portX
                     dl |= static_cast<uint16_t>(1u << (9 + 2 * p));    // COM_portX
                 }
-                else
+                if (not portOpen(i, p))
                 {
                     dl |= static_cast<uint16_t>(1u << (8 + 2 * p));    // LOOP_portX
                 }
             }
-            node.esc->write(reg::ESC_DL_STATUS, &dl, sizeof(dl));
+            nodes_[i].esc->write(reg::ESC_DL_STATUS, &dl, sizeof(dl));
         }
     }
 
@@ -235,6 +317,13 @@ namespace kickcat
     {
         bool const has_nominal = isValidInjection(injection_node_, injection_port_);
         bool const has_redundancy = isValidInjection(redundancy_node_, redundancy_port_);
+
+        loop_revert_at_ = nanoseconds::max();
+        for (size_t i = 0; i < nodes_.size(); ++i)
+        {
+            loop_[i] = nodes_[i].esc->loopControl();
+            loop_revert_at_ = std::min(loop_revert_at_, nodes_[i].esc->loopRevertTime());
+        }
 
         // Master injection points are derived here so connect() only manages wires.
         for (auto& node : nodes_)
@@ -264,10 +353,20 @@ namespace kickcat
 
         size_t exit_node = NO_NODE;
         uint8_t exit_port = 0;
+        lost_nominal_ = false;
+        lost_redundancy_ = false;
         if (has_nominal)
         {
             size_t budget = walk_budget;
-            walkFrame(injection_node_, injection_port_, order_nominal_, exit_node, exit_port, budget);
+            if (portOpen(injection_node_, injection_port_))
+            {
+                walkFrame(injection_node_, injection_port_, order_nominal_, exit_node, exit_port, budget);
+            }
+            else
+            {
+                exit_port = LOST_PORT;
+            }
+            lost_nominal_ = (exit_port == LOST_PORT);
         }
 
         if (has_redundancy)
@@ -279,8 +378,18 @@ namespace kickcat
             // passage and exits at the head: the walk yields an empty order. On a break each
             // half is processed by exactly one frame, from the break outward - the partition
             // keeps the master's summed WKC correct.
+            exit_node = NO_NODE;
+            exit_port = 0;
             size_t budget = walk_budget;
-            walkFrame(redundancy_node_, redundancy_port_, order_redundancy_, exit_node, exit_port, budget);
+            if (portOpen(redundancy_node_, redundancy_port_))
+            {
+                walkFrame(redundancy_node_, redundancy_port_, order_redundancy_, exit_node, exit_port, budget);
+            }
+            else
+            {
+                exit_port = LOST_PORT;
+            }
+            lost_redundancy_ = (exit_port == LOST_PORT);
         }
 
         latching_hop_.assign(std::max(order_nominal_.size(), order_redundancy_.size()), false);
@@ -289,11 +398,11 @@ namespace kickcat
         recv_reached_.assign(n, std::array<bool, PORT_COUNT>{});
         epu_offset_.assign(n, 0ns);
         std::vector<bool> visited_time(n, false);
-        if (has_nominal)
+        if (has_nominal and portOpen(injection_node_, injection_port_))
         {
             buildReceiveTimes(injection_node_, injection_port_, 0ns, visited_time);
         }
-        if (has_redundancy)
+        if (has_redundancy and portOpen(redundancy_node_, redundancy_port_))
         {
             buildReceiveTimes(redundancy_node_, redundancy_port_, 0ns, visited_time);
             // The redundant copy enters here even when the nominal walk already visited the node.
@@ -326,19 +435,30 @@ namespace kickcat
 
     bool EmulatedNetwork::route(Frame& frame, bool redundancy)
     {
+        if ((loop_revert_at_ != nanoseconds::max()) and (since_ecat_epoch() >= loop_revert_at_))
+        {
+            dirty_ = true;
+        }
         if (dirty_)
         {
             rebuild();
         }
 
         std::vector<Hop> const* order = &order_nominal_;
+        bool lost = lost_nominal_;
         if (redundancy)
         {
             order = &order_redundancy_;
+            lost = lost_redundancy_;
         }
 
         frame.resetContext();
         bool destroyed = false;
+        bool loop_written = false;
+
+        // One injection instant per frame: every ESC sees it at its own offset along the walk.
+        nanoseconds base{0};
+        bool has_base = false;
         while (true)
         {
             auto [header, data, wkc] = frame.peekDatagram();
@@ -349,6 +469,13 @@ namespace kickcat
 
             uint16_t offset = static_cast<uint16_t>(header->address >> 16);
             bool latch = latchesReceiveTimes(header->command) and (offset == reg::DC_RECEIVED_TIME);
+            bool const timed = samplesSystemTime(header);
+            loop_written = loop_written or writesLoopControl(header);
+            if ((latch or timed) and (not has_base))
+            {
+                base = since_ecat_epoch() + send_latency_[redundancy];
+                has_base = true;
+            }
 
             for (size_t i = 0; i < order->size(); ++i)
             {
@@ -365,7 +492,16 @@ namespace kickcat
                     header->circulating = 1;
                 }
                 uint16_t wkc_before = *wkc;
-                nodes_[hop.node].esc->processDatagram(header, data, wkc);
+                EmulatedESC* esc = nodes_[hop.node].esc;
+                if (timed)
+                {
+                    esc->setProcessingTime(base + epu_offset_[hop.node]);
+                }
+                esc->processDatagram(header, data, wkc);
+                if (timed)
+                {
+                    esc->setProcessingTime(nanoseconds::max());
+                }
                 // A WKC increment is the ESC's own address match: only addressed ESCs latch.
                 latching_hop_[i] = latch and (*wkc != wkc_before);
             }
@@ -377,7 +513,6 @@ namespace kickcat
 
             if (latch)
             {
-                nanoseconds base = since_ecat_epoch();
                 for (size_t i = 0; i < order->size(); ++i)
                 {
                     if (latching_hop_[i])
@@ -387,6 +522,10 @@ namespace kickcat
                 }
             }
         }
-        return not destroyed;
+        if (loop_written)
+        {
+            dirty_ = true; // loop changes apply once the current frame is through (datasheet sec2 2.4.1)
+        }
+        return not (destroyed or lost);
     }
 }

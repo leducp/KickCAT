@@ -322,6 +322,7 @@ namespace kickcat
         constexpr uint16_t DC_SPEED_CNT_DIFF            = 0x932;
         constexpr uint16_t DC_TIME_FILTER               = 0x934;
         constexpr uint16_t DC_SPEED_CNT_FILTER_DEPTH    = 0x935;
+        constexpr uint16_t DC_RECEIVE_TIME_LATCH_MODE   = 0x936;
         constexpr uint16_t DC_CYCLIC_CONTROL            = 0x980;
         constexpr uint16_t DC_SYNC_ACTIVATION           = 0x981;
         constexpr uint16_t DC_SYNC_PULSE_LENGTH         = 0x982;

@@ -511,6 +511,25 @@ TEST_F(DcBusTest, propagation_delay_line_topology)
 }
 
 
+TEST_F(DcBusTest, receive_times_latched_in_processing_direction)
+{
+    createSlaves(2, 100ns);
+    initBus();
+
+    // ET1200 receive time latch mode left in forwarding direction (e.g. by a previous master).
+    uint8_t mode = 1;
+    slaves_[1]->write(reg::DC_RECEIVE_TIME_LATCH_MODE, &mode, sizeof(mode));
+
+    bus_->fetchReceivedTimes();
+
+    for (size_t i = 0; i < slaves_.size(); ++i)
+    {
+        slaves_[i]->read(reg::DC_RECEIVE_TIME_LATCH_MODE, &mode, sizeof(mode));
+        EXPECT_EQ(0, mode) << "slave " << i;
+    }
+}
+
+
 TEST_F(DcBusTest, propagation_delay_tree_topology)
 {
     createSlaves(4, 100ns);
@@ -995,6 +1014,31 @@ TEST_F(DcBusTest, drift_compensation_converges_with_injected_drift)
     EXPECT_LT(final_mag, initial);
     EXPECT_LT(final_mag, 5000u);
     EXPECT_TRUE(checkDCSync(*bus_, 10us));
+}
+
+
+TEST_F(DcBusTest, slaves_follow_the_reference_clock_at_a_common_instant)
+{
+    createSlaves(4, 100ns);
+    slaves_[1]->setClockDrift(40.0);
+    slaves_[2]->setClockDrift(-60.0);
+    slaves_[3]->setClockDrift(20.0);
+
+    initBus();
+    bus_->enableDC(1ms, 0ns, 0ns);
+    for (int i = 0; i < 100; ++i)
+    {
+        bus_->processDataWrite(noop);
+    }
+
+    // The time control loop compares the local copy at the instant the FRMW passes each ESC: with the measured
+    // delays, every local copy matches the reference one up to the drift accumulated since the last FRMW.
+    nanoseconds const instant = since_ecat_epoch();
+    nanoseconds const reference = slaves_[0]->systemTimeAt(instant);
+    for (size_t i = 1; i < slaves_.size(); ++i)
+    {
+        EXPECT_LT(abs((slaves_[i]->systemTimeAt(instant) - reference).count()), 1000) << "slave " << i;
+    }
 }
 
 

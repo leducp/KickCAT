@@ -46,9 +46,16 @@ namespace kickcat
         // both endpoints to loopback and triggers a one-time order/DL_STATUS rebuild.
         void setLinkState(size_t node_a, size_t node_b, bool up);
 
+        // Break or heal the cable between a master port and the slave it is plugged in.
+        void setMasterLinkState(bool redundancy, bool up);
+
+        // Time a frame takes from the master to the wire of a master port, added to the instant it is routed: models
+        // the latency of the master's send path.
+        void setSendLatency(bool redundancy, nanoseconds latency) { send_latency_[redundancy] = latency; }
+
         // Route a received frame through the slaves in physical order. `redundancy`
         // selects the tail injection path (meaningful only when redundancy is set).
-        // Returns false when an ESC destroyed the frame (circulating flag already set
+        // Returns false when the frame is lost at a closed port or an ESC destroyed it (circulating flag already set
         // at a closed port 0): the frame must not be delivered back to the master.
         bool route(Frame& frame, bool redundancy = false);
 
@@ -70,7 +77,7 @@ namespace kickcat
             size_t  peer_node = NO_NODE;   // connected slave, NO_NODE if open or to the master
             uint8_t peer_port = 0;
             bool    to_master = false;     // master injection point on this port
-            bool    up        = true;      // physical link present (false == broken wire)
+            bool    up        = true;      // physical link present (false == broken wire or master cable)
         };
         struct Node
         {
@@ -89,6 +96,9 @@ namespace kickcat
         void buildLine();
         void rebuild();
         bool isValidInjection(size_t node, uint8_t port) const;
+
+        // A port exchanges frames when its loop setting (ESC DL control 0x0101) and its link let it.
+        bool portOpen(size_t node, uint8_t p) const;
 
         // Physical frame walk from a master injection point. The EtherCAT processing unit
         // sits between port 0 and the forwarding chain, so a node processes the frame each
@@ -120,6 +130,12 @@ namespace kickcat
         std::vector<std::array<nanoseconds, PORT_COUNT>> recv_offset_;
         std::vector<std::array<bool, PORT_COUNT>> recv_reached_;
         std::vector<nanoseconds> epu_offset_;
+
+        std::vector<uint8_t> loop_;              // per node loop settings in force, sampled at rebuild
+        nanoseconds loop_revert_at_{nanoseconds::max()};
+        std::array<nanoseconds, 2> send_latency_{};
+        bool lost_nominal_ = false;              // frame lost at a closed port
+        bool lost_redundancy_ = false;
 
         bool custom_topology_ = false;   // true once connect() drops the default line
         bool ring_intact_ = false;       // head injection reaches the tail injection point
