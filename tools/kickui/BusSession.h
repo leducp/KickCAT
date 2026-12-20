@@ -279,16 +279,17 @@ namespace kickcat::kickui
         // Map-once / always-cycling model (mirrors the master examples):
         //  - configureSlave(): record a drive's intended PDO config (PRE-OP only);
         //    no bus work. unconfigureSlave() drops it from the operated set.
-        //  - applyMapping(): map ALL configured slaves ONCE and start the cyclic
-        //    loop, which then runs continuously. Per-slave state changes (enable,
-        //    PRE-OP/SAFE-OP/OP) NEVER rebuild the mapping or disturb siblings.
+        //  - applyMapping(target): map ALL configured slaves ONCE and start the cyclic
+        //    loop, which then runs continuously and brings every configured slave to
+        //    target (SAFE-OP or OP). Per-slave state changes (enable, PRE-OP/SAFE-OP/OP)
+        //    NEVER rebuild the mapping or disturb siblings.
         //  - backToPreOp(): stop the loop and return the whole bus to PRE-OP so the
         //    operated set / mapping can be changed and re-applied.
         void configureSlave(int slave_index, OperateConfig const& config);
         void includeSlave(int slave_index);   // generic CoE slave: mapped via SII, no DS402 Drive
         void includeSlave(int slave_index, OperateConfig const& config);  // generic + manual PDO mapping
         void unconfigureSlave(int slave_index);
-        void applyMapping();
+        void applyMapping(State target);
         void backToPreOp();
         bool isConfigured(int slave_index) const { return findControl(slave_index) != nullptr; }
 
@@ -297,6 +298,8 @@ namespace kickcat::kickui
         OperateConfig configOf(int slave_index) const;
 
         bool isOperatingAny() const { return rt_running_; }
+        // The cyclic loop got its stop and is winding down (drives disabled, back to PRE-OP).
+        bool isStoppingOperation() const { return rt_running_ and rt_stop_; }
         bool isOperating(int slave_index) const;   // configured AND the loop is running
 
         // The motor handle for a slave once operate() has been called on it (null
@@ -465,6 +468,7 @@ namespace kickcat::kickui
         std::optional<Thread>     bus_thread_;
         std::atomic<bool>         bus_stop_{false};         // tear the whole actor down
         std::atomic<bool>         operate_requested_{false};// idle -> cyclic (applyMapping)
+        std::atomic<int>          operate_target_{static_cast<int>(State::SAFE_OP)};  // state the loop brings every configured slave to
         std::atomic<bool>         rt_running_{false};       // true while in the cyclic phase
         std::atomic<bool>         rt_stop_{false};          // leave the cyclic phase (backToPreOp)
         std::atomic<bool>         al_status_dirty_{false};  // set by the AL-event IRQ callback
