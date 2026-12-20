@@ -104,9 +104,25 @@ namespace kickcat
 
     nanoseconds EmulatedESC::localSystemTime() const
     {
+        return systemTimeAt(since_ecat_epoch());
+    }
+
+
+    nanoseconds EmulatedESC::systemTimeAt(nanoseconds instant) const
+    {
         int64_t offset;
         std::memcpy(&offset, memory_.DC + (reg::DC_SYSTEM_TIME_OFFSET - reg::DC_RECEIVED_TIME), sizeof(offset));
-        return localClock(since_ecat_epoch()) + nanoseconds(offset) + dc_correction_;
+        return localClock(instant) + nanoseconds(offset) + dc_correction_;
+    }
+
+
+    nanoseconds EmulatedESC::processingSystemTime() const
+    {
+        if (processing_time_ == nanoseconds::max())
+        {
+            return localSystemTime();
+        }
+        return systemTimeAt(processing_time_);
     }
 
 
@@ -116,7 +132,7 @@ namespace kickcat
         {
             return;
         }
-        uint64_t t = static_cast<uint64_t>(localSystemTime().count());
+        uint64_t t = static_cast<uint64_t>(processingSystemTime().count());
 
         // Zero-mean read jitter: perturb the reported system time by a uniform offset in
         // [-amplitude, +amplitude]. Lets the host exercise the master's soft-PLL rejection.
@@ -148,14 +164,15 @@ namespace kickcat
             uint32_t delay;
             std::memcpy(&delay, memory_.DC + (reg::DC_SYSTEM_TIME_DELAY - reg::DC_RECEIVED_TIME), sizeof(delay));
 
-            // Datasheet sec1 9.1.3.3: dt = (local time + offset - propagation delay) - received.
+            // Datasheet sec1 9.1.3.3: dt = (local time + offset - propagation delay) - received, on the lower 32 bits
+            // of the received time: a delay above 2^31 acts as a negative one.
             // Simplifications vs a real ESC time control loop:
-            //  - local copy sampled at datagram processing time, not latched at frame SOF
             //  - trim is a bounded slew of the local copy (at most one speed-counter-start
             //    unit, taken as ns, per update) instead of an oscillator speed adjustment
             //    that also acts between updates
             //  - speed counter diff (0x932) and its filter (0x935) are not modeled
-            int64_t dt = (localSystemTime().count() - delay) - static_cast<int64_t>(received);
+            uint32_t const local = static_cast<uint32_t>(processingSystemTime().count());
+            int64_t dt = static_cast<int32_t>(local - delay - static_cast<uint32_t>(received));
 
             uint16_t speed_counter_start;
             std::memcpy(&speed_counter_start, memory_.DC + (reg::DC_SPEED_CNT_START - reg::DC_RECEIVED_TIME), sizeof(speed_counter_start));
@@ -371,8 +388,40 @@ namespace kickcat
 
     void EmulatedESC::processDatagram(DatagramHeader* header, void* data, uint16_t* wkc)
     {
+        uint32_t const dl_control = memory_.dl_control;
         processEcatRequest(header, data, wkc);
+        if (memory_.dl_control != dl_control)
+        {
+            dlControlWritten(dl_control);
+        }
         processInternalLogic();
+    }
+
+
+    void EmulatedESC::dlControlWritten(uint32_t previous)
+    {
+        constexpr uint32_t TEMPORARY_LOOP = 1 << 1;
+        if ((memory_.dl_control & TEMPORARY_LOOP) == 0)
+        {
+            loop_revert_at_ = nanoseconds::max();
+            return;
+        }
+        if (loop_revert_at_ == nanoseconds::max())
+        {
+            loop_saved_ = static_cast<uint8_t>(previous >> 8);
+        }
+        loop_revert_at_ = since_ecat_epoch() + 1s;
+    }
+
+
+    uint8_t EmulatedESC::loopControl()
+    {
+        if ((loop_revert_at_ != nanoseconds::max()) and (since_ecat_epoch() >= loop_revert_at_))
+        {
+            memory_.dl_control = (memory_.dl_control & ~uint32_t(0xFF02)) | (uint32_t(loop_saved_) << 8);
+            loop_revert_at_ = nanoseconds::max();
+        }
+        return static_cast<uint8_t>(memory_.dl_control >> 8);
     }
 
 

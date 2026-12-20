@@ -22,6 +22,19 @@ using namespace kickcat;
 
 namespace
 {
+    // The 0x0910 view of an ESC at one instant, read as a frame passing it then would.
+    nanoseconds systemTimeAt(EmulatedESC& esc, nanoseconds instant)
+    {
+        uint64_t time = 0;
+        DatagramHeader header{Command::APRD, 0, createAddress(0, reg::DC_SYSTEM_TIME), sizeof(time), 0, 0, 0, 0};
+        uint16_t wkc = 0;
+        esc.setProcessingTime(instant);
+        esc.processDatagram(&header, &time, &wkc);
+        esc.setProcessingTime(nanoseconds::max());
+        EXPECT_EQ(1, wkc);
+        return nanoseconds(time);
+    }
+
     // Smallest EEPROM a Bus::init() boot needs: device emulation on (the ESC
     // mirrors AL_CONTROL into AL_STATUS), no mailbox, no PDO categories.
     std::vector<uint16_t> minimalEeprom()
@@ -493,6 +506,25 @@ TEST_F(DcBusTest, propagation_delay_line_topology)
         uint32_t delay_reg = 0;
         slaves_[i]->read(reg::DC_SYSTEM_TIME_DELAY, &delay_reg, sizeof(delay_reg));
         EXPECT_EQ(static_cast<uint32_t>(slaves[i].delay.count()), delay_reg) << "slave " << i;
+    }
+}
+
+
+TEST_F(DcBusTest, receive_times_latched_in_processing_direction)
+{
+    createSlaves(2, 100ns);
+    initBus();
+
+    // ET1200 receive time latch mode left in forwarding direction (e.g. by a previous master).
+    uint8_t mode = 1;
+    slaves_[1]->write(reg::DC_RECEIVE_TIME_LATCH_MODE, &mode, sizeof(mode));
+
+    bus_->fetchReceivedTimes();
+
+    for (size_t i = 0; i < slaves_.size(); ++i)
+    {
+        slaves_[i]->read(reg::DC_RECEIVE_TIME_LATCH_MODE, &mode, sizeof(mode));
+        EXPECT_EQ(0, mode) << "slave " << i;
     }
 }
 
@@ -981,6 +1013,31 @@ TEST_F(DcBusTest, drift_compensation_converges_with_injected_drift)
     EXPECT_LT(final_mag, initial);
     EXPECT_LT(final_mag, 5000u);
     EXPECT_TRUE(checkDCSync(*bus_, 10us));
+}
+
+
+TEST_F(DcBusTest, slaves_follow_the_reference_clock_at_a_common_instant)
+{
+    createSlaves(4, 100ns);
+    slaves_[1]->setClockDrift(40.0);
+    slaves_[2]->setClockDrift(-60.0);
+    slaves_[3]->setClockDrift(20.0);
+
+    initBus();
+    bus_->enableDC(1ms, 0ns, 0ns);
+    for (int i = 0; i < 100; ++i)
+    {
+        bus_->processDataWrite(noop);
+    }
+
+    // The time control loop compares the local copy at the instant the FRMW passes each ESC: with the measured
+    // delays, every local copy matches the reference one up to the drift accumulated since the last FRMW.
+    nanoseconds const instant = since_ecat_epoch();
+    nanoseconds const reference = systemTimeAt(*slaves_[0], instant);
+    for (size_t i = 1; i < slaves_.size(); ++i)
+    {
+        EXPECT_LT(abs((systemTimeAt(*slaves_[i], instant) - reference).count()), 1000) << "slave " << i;
+    }
 }
 
 

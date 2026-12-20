@@ -147,6 +147,10 @@ namespace kickcat
 
     void Bus::fetchReceivedTimes()
     {
+        // ET1200 only: the mode must match the port the frame enters first, port 0 here (ESC datasheet sec. II 2.15.2.9).
+        uint8_t processing_direction = 0;
+        broadcastWrite(reg::DC_RECEIVE_TIME_LATCH_MODE, &processing_direction, sizeof(processing_direction));
+
         uint8_t dummy = 0;
         broadcastWrite(reg::DC_RECEIVED_TIME, &dummy, 1);
 
