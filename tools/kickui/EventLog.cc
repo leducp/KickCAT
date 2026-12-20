@@ -23,9 +23,9 @@ namespace kickcat::kickui
         return buf;
     }
 
-    void EventLog::log(std::string text, bool severe)
+    void EventLog::add(Severity severity, std::string text)
     {
-        entries_.push_back(Entry{nowHHMMSS(), std::move(text), severe});
+        entries_.push_back(Entry{nowHHMMSS(), std::move(text), severity});
         while (entries_.size() > 500)
         {
             entries_.pop_front();
@@ -33,17 +33,36 @@ namespace kickcat::kickui
         }
     }
 
-    size_t EventLog::unacked() const
+    size_t EventLog::unread() const
     {
-        if (entries_.size() < acked_) { return 0; }
+        if (entries_.size() < acked_)
+        {
+            return 0;
+        }
         return entries_.size() - acked_;
     }
 
-    bool EventLog::unackedSevere() const
+    size_t EventLog::unreadAlerts() const
+    {
+        size_t count = 0;
+        for (size_t i = acked_; i < entries_.size(); ++i)
+        {
+            if (entries_[i].severity != Severity::info)
+            {
+                count += 1;
+            }
+        }
+        return count;
+    }
+
+    bool EventLog::unreadErrors() const
     {
         for (size_t i = acked_; i < entries_.size(); ++i)
         {
-            if (entries_[i].severe) { return true; }
+            if (entries_[i].severity == Severity::error)
+            {
+                return true;
+            }
         }
         return false;
     }
@@ -64,12 +83,15 @@ namespace kickcat::kickui
         }
         int const n = static_cast<int>(snap->slaves.size());
 
-        if (bus_lost and not prev_bus_lost_) { log("Bus communication lost", true); }
+        if (bus_lost and not prev_bus_lost_)
+        {
+            add(Severity::error, "Bus communication lost");
+        }
         prev_bus_lost_ = bus_lost;
 
         bool red = snap->redundancy_active;
-        if (red and not prev_redundancy_)     { log(REDUNDANCY_ACTIVE_TEXT, false); }
-        if (not red and prev_redundancy_)     { log("Cable redundancy cleared: ring intact", false); }
+        if (red and not prev_redundancy_)     { add(Severity::warning, REDUNDANCY_ACTIVE_TEXT); }
+        if (not red and prev_redundancy_)     { add(Severity::info, "Cable redundancy cleared: ring intact"); }
         prev_redundancy_ = red;
 
         if (have_prev_ and (static_cast<int>(prev_al_.size()) == n))
@@ -80,9 +102,10 @@ namespace kickcat::kickui
                 if (a != prev_al_[i])
                 {
                     char line[160];
-                    bool sev = (a & AL_ERROR_BIT) != 0;
-                    if (sev)
+                    Severity severity = Severity::info;
+                    if (a & AL_ERROR_BIT)
                     {
+                        severity = Severity::error;
                         std::snprintf(line, sizeof(line), "S%d  %s -> %s+ERR  (0x%04X %s)",
                                       slave_label(i), stateLabel(prev_al_[i]), stateLabel(a),
                                       snap->slaves[i].stats.al_status_code,
@@ -93,7 +116,7 @@ namespace kickcat::kickui
                         std::snprintf(line, sizeof(line), "S%d  %s -> %s",
                                       slave_label(i), stateLabel(prev_al_[i]), stateLabel(a));
                     }
-                    log(line, sev);
+                    add(severity, line);
                 }
                 for (int p = 0; p < 4; ++p)
                 {
@@ -103,7 +126,7 @@ namespace kickcat::kickui
                         char line[96];
                         std::snprintf(line, sizeof(line), "S%d  port %d: link lost (total %llu)",
                                       slave_label(i), p, static_cast<unsigned long long>(lost));
-                        log(line, true);
+                        add(Severity::warning, line);
                     }
                 }
             }
