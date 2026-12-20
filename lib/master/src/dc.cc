@@ -156,9 +156,11 @@ namespace kickcat
             fetchReceivedTimes();
         }
         computePropagationDelay(now);
+        dc_ring_open_ = dc_ring_;
         dc_ring_locator_ = RingCutLocator();
         if (ring)
         {
+            dc_ring_ = true;
             // From the bus tree of the ring opened at its tail, and the ends this measurement closed.
             std::unordered_map<uint16_t, TopologyLink> topology;
             for (std::size_t i = 0; i < slaves_.size(); ++i)
@@ -804,7 +806,8 @@ namespace kickcat
                 ++relayed;
             }
         }
-        if (relayed > 0)
+        dc_ring_ = (relayed > 0);
+        if (dc_ring_)
         {
             dc_warning("Ring open at DC initialization: the delays of %d DC slaves fed by the redundancy port stay "
                        "relative to it until DC is enabled on the closed ring\n", relayed);
@@ -944,7 +947,7 @@ namespace kickcat
 
     void Bus::updateRingDelays()
     {
-        if (dc_reverse_.empty())
+        if (not dc_ring_)
         {
             return;
         }
@@ -964,12 +967,20 @@ namespace kickcat
             dc_ring_split_fresh_ = false;
             if (dc_ring_open_)
             {
-                // Healed: back to the delays measured on the closed ring.
+                // Healed: back to the delays measured on the closed ring. Without them (ring open at enableDC()), the
+                // closed ring needs a port closed to be measured, which is enableDC()'s job: the delays stay.
                 dc_ring_open_ = false;
                 dc_measure_phase_ = RingMeasure::IDLE;
-                for (std::size_t i = 0; i < slaves_.size(); ++i)
+                if (dc_reverse_.empty())
                 {
-                    dc_delay_target_[i] = slaves_[i].delay;
+                    dc_warning("Redundancy ring closed: DC delays measured on the open ring until enableDC() runs again\n");
+                }
+                else
+                {
+                    for (std::size_t i = 0; i < slaves_.size(); ++i)
+                    {
+                        dc_delay_target_[i] = slaves_[i].delay;
+                    }
                 }
                 dc_prefill_shift_target_ = 0ns;
                 dc_delay_attempts_.assign(slaves_.size(), 0);

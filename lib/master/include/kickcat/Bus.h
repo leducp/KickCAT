@@ -422,6 +422,7 @@ namespace kickcat
         RingSplit dc_ring_split_applied_;
         uint16_t dc_ring_count_{0};                   // FRMW working counter on the closed ring
         RingCutLocator dc_ring_locator_;
+        bool dc_ring_{false};                         // a redundancy ring, closed or open, at enableDC()
         bool dc_ring_open_{false};                    // the delay targets describe the broken ring
 
         enum class RingMeasure : uint8_t

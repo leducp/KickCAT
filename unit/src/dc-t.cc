@@ -2667,3 +2667,40 @@ TEST_F(DcRingTest, lost_latch_mode_write_is_sent_again)
     EXPECT_EQ(2, nominal->count(Command::BWR, reg::DC_RECEIVE_TIME_LATCH_MODE));
     expectDelaysMatchRing({3, 4});
 }
+
+
+TEST_F(DcRingTest, ring_broken_at_init_heals_and_breaks_again)
+{
+    // Same bus as tail_delays_stay_positive_on_a_ring_broken_at_init: the relayed time is shifted by 600 ns.
+    createRing(5);
+    disableDC(0);
+    disableDC(1);
+    net_->connect(0, 3, 1, 0);
+    net_->connect(0, 1, 2, 0);
+    net_->connect(2, 1, 3, 0);
+    net_->connect(3, 1, 4, 0);
+    net_->setInjection(0, 0);
+    net_->setSendLatency(false, 1ms);   // both copies on the wire together (the redundancy one is routed 1 ms later)
+    net_->setLinkState(3, 4, false);
+    link_ = std::make_shared<Link>(socket_nominal_, socket_redundancy_, [](){});
+    auto probe = std::make_unique<ProbeBus>(link_);
+    ProbeBus& bus = *probe;
+    bus_ = std::move(probe);
+    bus_->configureWaitLatency(0ns, 0ns);
+    bus_->init();
+    bus_->enableDC(1ms, 0ns, 0ns);
+    runCycles(20);
+    ASSERT_EQ(600ns, bus.prefillShift());
+
+    // Healed: nothing reads the relayed time any more. The closed ring was never measured: its delays stay.
+    net_->setLinkState(3, 4, true);
+    runCycles(5);
+    EXPECT_EQ(0ns, bus.prefillShift());
+
+    // A break elsewhere is still measured, and the slaves cut from the reference follow it.
+    net_->setLinkState(2, 3, false);
+    runCycles(20);
+    EXPECT_EQ(0, std::min(delayRegister(3), delayRegister(4)));
+    runCycles(400);
+    EXPECT_LT(worstClockError(0ns, {}, 2, {0, 1}), 1000);
+}
