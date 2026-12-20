@@ -50,6 +50,8 @@ namespace kickcat
 
         void checkRedundancyNeeded() override;
 
+        bool isRingClosed() const override { return ring_closed_; }
+
         void attachEcatEventCallback(enum EcatEvent event, std::function<void()> callback) override;
 
     private:
@@ -69,6 +71,8 @@ namespace kickcat
             DatagramState status{DatagramState::LOST};
             std::function<DatagramState(DatagramHeader const*, uint8_t const* data, uint16_t wkc)> process; // Shall not throw exception.
             std::function<void(DatagramState const& state)> error; // May throw exception.
+            std::array<uint8_t, 8> rmw_payload{};   // FRMW payload as sent, to find the copy holding the read
+            uint16_t rmw_size{0};
         };
         std::array<Callbacks, 256> callbacks_{};
 
@@ -92,6 +96,7 @@ namespace kickcat
 
         std::function<void(void)> redundancyActivatedCallback_;
         bool is_redundancy_activated_{false};
+        bool ring_closed_{false};
 
         std::shared_ptr<AbstractSocket> socket_nominal_;
         std::shared_ptr<AbstractSocket> socket_redundancy_;
