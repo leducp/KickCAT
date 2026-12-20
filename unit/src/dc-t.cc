@@ -46,6 +46,8 @@ namespace
     }
 
     auto noop = [](DatagramState const&) {};
+    auto acknowledge = [](DatagramHeader const*, uint8_t const*, uint16_t) { return DatagramState::OK; };
+    auto ignore = [](DatagramState const&) {};
 
     bool checkDCSync(Bus& bus, nanoseconds threshold)
     {
@@ -202,7 +204,9 @@ namespace
                 {
                     break;
                 }
-                ++sent[{header->command, static_cast<uint16_t>(header->address >> 16)}];
+                std::pair<Command, uint16_t> const key{header->command, static_cast<uint16_t>(header->address >> 16)};
+                ++sent[key];
+                longest[key] = std::max<int>(longest[key], header->len);
             }
             return inner_->write(data, size);
         }
@@ -213,6 +217,7 @@ namespace
         }
 
         std::map<std::pair<Command, uint16_t>, int> sent;
+        std::map<std::pair<Command, uint16_t>, int> longest;
 
     private:
         std::shared_ptr<AbstractSocket> inner_;
@@ -2044,7 +2049,7 @@ TEST_F(DcRingTest, break_handling_spreads_its_datagrams_over_cycles)
                        + nominal->count(Command::FPWR, reg::DC_SPEED_CNT_START);
         most = std::max(most, ring);
     }
-    EXPECT_LE(most, 64 + 16);   // delay writes, then the measurement of the broken ring
+    EXPECT_LE(most, MAX_ETHERCAT_DATAGRAMS);   // one frame at most
     std::vector<size_t> tail;
     for (size_t node = 30; node < 60; ++node)
     {
@@ -2062,13 +2067,14 @@ TEST_F(DcRingTest, delay_rewrites_reset_the_time_loop_filters)
     bus_->init();
     bus_->enableDC(1ms, 0ns, 0ns);
 
-    // ESC datasheet sec. II 2.15.2.3: speed counter start is written after the system time delay changes.
+    // ESC datasheet sec. II 2.15.2.3: speed counter start is written after the system time delay changes, here in
+    // the same write running from the delay up to it.
     redundancy->sent.clear();
     net_->setLinkState(1, 2, false);
     runCycles(5);
-    int const delays = redundancy->count(Command::FPWR, reg::DC_SYSTEM_TIME_DELAY);
-    EXPECT_GE(delays, 1);
-    EXPECT_EQ(delays, redundancy->count(Command::FPWR, reg::DC_SPEED_CNT_START));
+    EXPECT_GE(redundancy->count(Command::FPWR, reg::DC_SYSTEM_TIME_DELAY), 1);
+    int const length = redundancy->longest[std::make_pair(Command::FPWR, reg::DC_SYSTEM_TIME_DELAY)];
+    EXPECT_EQ(reg::DC_SPEED_CNT_START + 2 - reg::DC_SYSTEM_TIME_DELAY, length);
 }
 
 
@@ -2398,14 +2404,15 @@ TEST_F(DcRingTest, break_timeline)
         bus_->enableDC(1ms, 0ns, 0ns);
         runCycles(2);
 
-        // Cycle 1 brings the working counters of the broken ring back, cycle 2 writes the precomputed delays.
+        // Cycle 1 brings the working counters of the broken ring back, cycles 2 and 3 write the precomputed delays
+        // (one frame of break handling per cycle: 15 slaves).
         std::vector<size_t> tail;
         for (size_t node = n / 2; node < n; ++node)
         {
             tail.push_back(node);
         }
         net_->setLinkState(n / 2 - 1, n / 2, false);
-        runCycles(2);
+        runCycles(3);
         expectDelaysMatchRing(tail);
 
         // Then the broken ring is measured; it agrees here, and the bus is left alone once done.
@@ -2572,4 +2579,24 @@ TEST_F(DcRingTest, each_frmw_answer_is_checked_against_its_own_payload)
     EXPECT_EQ(0, nominal->drop_remaining);
     EXPECT_EQ(relayed, bus.relayedReference());
     EXPECT_FALSE(bus.referenceCaptured());
+}
+
+
+TEST_F(DcRingTest, break_handling_progresses_with_a_single_free_datagram_slot)
+{
+    createRing(5);
+    bus_->init();
+    bus_->enableDC(1ms, 0ns, 0ns);
+    net_->setLinkState(1, 2, false);
+
+    // The application keeps all but one datagram slot busy: break handling sends one datagram per cycle.
+    for (int cycle = 0; cycle < 60; ++cycle)
+    {
+        for (int i = 0; i < 253; ++i)
+        {
+            link_->addDatagram(Command::NOP, 0, nullptr, 1, acknowledge, ignore);
+        }
+        bus_->processDataWrite(noop);
+    }
+    expectDelaysMatchRing({2, 3, 4});
 }

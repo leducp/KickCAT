@@ -17,9 +17,8 @@ namespace kickcat
         constexpr uint16_t TEMPORARY_LOOP = 1 << 1;    // ESC DL control 0x0100[1]
         constexpr uint8_t PORT_ORDER[4] = {0, 3, 1, 2};
         constexpr uint16_t SPEED_COUNTER_START = 0x1000;
-        // Break handling datagrams appended to one cycle: delay writes first (a frame at most), then the measurement.
-        constexpr int RING_WRITES_PER_CYCLE = 64;
-        constexpr int RING_MEASURE_PER_CYCLE = 16;
+        // Break handling datagrams appended to one cycle, delay writes first, then the measurement: one frame at most.
+        constexpr int RING_DATAGRAMS_PER_CYCLE = MAX_ETHERCAT_DATAGRAMS;
         constexpr uint8_t RING_WRITE_ATTEMPTS = 8;
         constexpr uint8_t RING_READ_ATTEMPTS = 4;
         constexpr uint8_t READ_DL_STATUS = 1 << 0;
@@ -47,6 +46,15 @@ namespace kickcat
             }
             return -smallest;
         }
+
+        KICKCAT_PACKED_BEGIN
+        struct DelayWrite
+        {
+            uint32_t delay;                 // 0x0928
+            uint32_t time_difference;       // 0x092C
+            uint16_t speed_counter_start;   // 0x0930
+        } KICKCAT_PACKED_END;
+        static_assert(sizeof(DelayWrite) == reg::DC_SPEED_CNT_START + sizeof(uint16_t) - reg::DC_SYSTEM_TIME_DELAY);
 
         DatagramState acknowledged(DatagramHeader const*, uint8_t const*, uint16_t)
         {
@@ -170,7 +178,7 @@ namespace kickcat
         dc_delay_written_ = dc_delay_target_;
         dc_delay_attempts_.assign(slaves_.size(), 0);
         dc_delay_cursor_ = 0;
-        dc_delay_acks_.assign(slaves_.size(), 0);
+        dc_delay_sent_ = dc_delay_target_;
         applyMasterTime();
 
         //------------------ Static drift compensation ------------------//
@@ -941,9 +949,8 @@ namespace kickcat
         }
 
         watchRing();
-        int budget = std::min(RING_WRITES_PER_CYCLE, link_->freeDatagramSlots());
+        int budget = std::min(RING_DATAGRAMS_PER_CYCLE, link_->freeDatagramSlots());
         writeRingDelays(budget);
-        budget = std::min(RING_MEASURE_PER_CYCLE, link_->freeDatagramSlots());
         remeasureRing(budget);
     }
 
@@ -1212,6 +1219,7 @@ namespace kickcat
             }
         }
 
+        // Each read is a datagram of its own: any free slot moves the measurement on.
         constexpr uint8_t ALL_READ = READ_DL_STATUS | READ_RECEIVE_TIMES;
         bool pending = false;
         for (std::size_t i = 0; i < n; ++i)
@@ -1221,12 +1229,10 @@ namespace kickcat
                 continue;
             }
             pending = true;
-            if (budget < 2)
+            if (budget == 0)
             {
                 continue;
             }
-            budget -= 2;
-            ++dc_measure_attempts_[i];
 
             auto status = [this, i](DatagramHeader const*, uint8_t const* data, uint16_t wkc)
             {
@@ -1262,10 +1268,19 @@ namespace kickcat
                 }
                 return DatagramState::OK;
             };
-            link_->addDatagram(Command::FPRD, createAddress(slaves_[i].address, reg::ESC_DL_STATUS), nullptr,
-                               sizeof(DLStatus), status, ignored);
-            link_->addDatagram(Command::FPRD, createAddress(slaves_[i].address, reg::DC_RECEIVED_TIME), nullptr,
-                               reg::DC_SYSTEM_TIME_OFFSET - reg::DC_RECEIVED_TIME, times, ignored);
+            if (not (dc_measure_reads_[i] & READ_DL_STATUS))
+            {
+                --budget;
+                link_->addDatagram(Command::FPRD, createAddress(slaves_[i].address, reg::ESC_DL_STATUS), nullptr,
+                                   sizeof(DLStatus), status, ignored);
+            }
+            if ((budget > 0) and (not (dc_measure_reads_[i] & READ_RECEIVE_TIMES)))
+            {
+                --budget;
+                ++dc_measure_attempts_[i];
+                link_->addDatagram(Command::FPRD, createAddress(slaves_[i].address, reg::DC_RECEIVED_TIME), nullptr,
+                                   reg::DC_SYSTEM_TIME_OFFSET - reg::DC_RECEIVED_TIME, times, ignored);
+            }
         }
 
         if (not pending)
@@ -1350,11 +1365,11 @@ namespace kickcat
                 continue;
             }
             pending = true;
-            if (budget < 2)
+            if (budget == 0)
             {
                 continue;
             }
-            budget -= 2;
+            --budget;
             next = (i + 1) % n;
 
             ++dc_delay_attempts_[i];
@@ -1363,37 +1378,27 @@ namespace kickcat
                 dc_error("DC slave %d: last attempt to write its delay on the ring\n", slaves_[i].address);
             }
 
-            // Acknowledged once both the delay and the speed counter start that resets the loop filters after it
-            // (ESC datasheet sec. II 2.15.2.3) are.
             // The register content is unknown from the first write until its acknowledgement: it may have been applied.
-            nanoseconds const delay = dc_delay_target_[i];
+            dc_delay_sent_[i] = dc_delay_target_[i];
             dc_delay_written_[i] = nanoseconds::min();
-            dc_delay_acks_[i] = 0;
-            auto process_delay = [this, i](DatagramHeader const*, uint8_t const*, uint16_t wkc)
+            auto process = [this, i](DatagramHeader const*, uint8_t const*, uint16_t wkc)
             {
                 if (wkc != 1)
                 {
                     return DatagramState::INVALID_WKC;
                 }
-                dc_delay_acks_[i] = 1;
-                return DatagramState::OK;
-            };
-            auto process_reset = [this, i, delay](DatagramHeader const*, uint8_t const*, uint16_t wkc)
-            {
-                if ((wkc != 1) or (dc_delay_acks_[i] != 1))
-                {
-                    return DatagramState::INVALID_WKC;
-                }
-                dc_delay_written_[i] = delay;
+                dc_delay_written_[i] = dc_delay_sent_[i];
                 return DatagramState::OK;
             };
 
-            uint32_t const raw_delay = static_cast<uint32_t>(delay.count());
-            uint16_t const speed_counter_start = SPEED_COUNTER_START;
-            link_->addDatagram(Command::FPWR, createAddress(slaves_[i].address, reg::DC_SYSTEM_TIME_DELAY), &raw_delay,
-                               sizeof(raw_delay), process_delay, ignored);
-            link_->addDatagram(Command::FPWR, createAddress(slaves_[i].address, reg::DC_SPEED_CNT_START),
-                               &speed_counter_start, sizeof(speed_counter_start), process_reset, ignored);
+            // One write from the delay to the speed counter start, in address order: the delay, then the reset of the
+            // loop filters ESC datasheet sec. II 2.15.2.3 asks for after it. The system time difference in between
+            // is read-only.
+            DelayWrite write{};
+            write.delay = static_cast<uint32_t>(dc_delay_sent_[i].count());
+            write.speed_counter_start = SPEED_COUNTER_START;
+            link_->addDatagram(Command::FPWR, createAddress(slaves_[i].address, reg::DC_SYSTEM_TIME_DELAY), &write,
+                               sizeof(write), process, ignored);
         }
         dc_delay_cursor_ = next;
         dc_delays_pending_ = pending;
