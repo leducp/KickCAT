@@ -388,8 +388,13 @@ namespace kickcat
         uint64_t relay_ref_time_{0};           // reference 0x0910 read by the last answered FRMW...
         nanoseconds relay_stamp_{0};           // ...and the master time its payload was stamped with
         bool relay_valid_{false};
-        uint64_t dc_prefill_sent_{0};          // payload and stamp of the FRMW in flight
-        nanoseconds dc_prefill_stamp_{0};
+        struct Prefill
+        {
+            uint64_t sent{0};
+            nanoseconds stamp{0};
+        };
+        std::array<Prefill, 4> dc_prefills_{};  // payload and stamp of the FRMWs in flight
+        uint8_t dc_prefill_next_{0};
         nanoseconds dc_prefill_shift_{0};      // taken off the relayed time so that no delay is negative
         nanoseconds dc_prefill_shift_target_{0};  // applied once the delays it goes with are acknowledged
 

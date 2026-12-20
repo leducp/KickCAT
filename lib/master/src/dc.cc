@@ -876,10 +876,13 @@ namespace kickcat
             raw_now = relay_ref_time_ + static_cast<uint64_t>((now - relay_stamp_).count());
         }
         raw_now -= static_cast<uint64_t>(dc_prefill_shift_.count());
-        dc_prefill_sent_ = raw_now;
-        dc_prefill_stamp_ = now;
 
-        auto capture_ref = [this](DatagramHeader const*, uint8_t const* data, uint16_t wkc)
+        // Payload and stamp kept per FRMW in flight, for its own answer.
+        uint8_t const slot = dc_prefill_next_;
+        dc_prefill_next_ = static_cast<uint8_t>((dc_prefill_next_ + 1) % dc_prefills_.size());
+        dc_prefills_[slot] = {raw_now, now};
+
+        auto capture_ref = [this, slot](DatagramHeader const*, uint8_t const* data, uint16_t wkc)
         {
             if (wkc == 0)
             {
@@ -905,7 +908,7 @@ namespace kickcat
             // rarely, that the prediction was exact: one sample coasted).
             uint64_t read = 0;
             std::memcpy(&read, data, sizeof(uint64_t));
-            if (read == dc_prefill_sent_)
+            if (read == dc_prefills_[slot].sent)
             {
                 last_ref_time_valid_ = false;
                 return DatagramState::OK;
@@ -913,7 +916,7 @@ namespace kickcat
             last_ref_system_time_ = read;
             last_ref_time_valid_ = true;
             relay_ref_time_ = last_ref_system_time_;
-            relay_stamp_ = dc_prefill_stamp_;
+            relay_stamp_ = dc_prefills_[slot].stamp;
             relay_valid_ = true;
             return DatagramState::OK;
         };

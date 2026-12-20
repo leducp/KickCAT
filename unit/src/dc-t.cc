@@ -276,6 +276,7 @@ namespace
         using Bus::Bus;
         bool referenceCaptured() const { return last_ref_time_valid_; }
         nanoseconds prefillShift() const { return dc_prefill_shift_; }
+        uint64_t relayedReference() const { return relay_ref_time_; }
     };
 
 
@@ -2542,4 +2543,33 @@ TEST_F(DcRingTest, slave_without_dc_on_the_ring_is_measured_as_wire)
     EXPECT_EQ(1, nominal->reads);
     EXPECT_EQ(1, redundancy->reads);
     expectDelaysMatchRing({4}, 0, {2});
+}
+
+
+TEST_F(DcRingTest, each_frmw_answer_is_checked_against_its_own_payload)
+{
+    createRing(5);
+    slaves_[0]->setClockDrift(50.0);
+    auto nominal = std::make_shared<DropFilterSocket>(socket_nominal_);
+    link_ = std::make_shared<Link>(nominal, socket_redundancy_, [](){});
+    auto probe = std::make_unique<ProbeBus>(link_);
+    ProbeBus& bus = *probe;
+    bus_ = std::move(probe);
+    bus_->configureWaitLatency(0ns, 0ns);
+    bus_->init();
+    bus_->enableDC(1ms, 0ns, 0ns);
+    net_->setLinkState(1, 2, false);
+    runCycles(20);
+
+    // Two FRMW in flight (one frame), the copy through the reference lost: only payload echoes come back.
+    nominal->target_command = Command::FRMW;
+    nominal->target_offset = reg::DC_SYSTEM_TIME;
+    nominal->drop_remaining = 1;
+    uint64_t const relayed = bus.relayedReference();
+    bus_->sendDriftCompensation(noop);
+    bus_->sendDriftCompensation(noop);
+    link_->processDatagrams();
+    EXPECT_EQ(0, nominal->drop_remaining);
+    EXPECT_EQ(relayed, bus.relayedReference());
+    EXPECT_FALSE(bus.referenceCaptured());
 }
