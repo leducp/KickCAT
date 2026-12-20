@@ -437,6 +437,14 @@ int main(int argc, char* argv[])
     printf("\n=== Topology ===\n");
     try
     {
+        bus.fetchReceivedTimes();
+    }
+    catch (std::exception const& e)
+    {
+        fprintf(stderr, "Could not read every DC receive time, the topology may be less certain: %s\n", e.what());
+    }
+    try
+    {
         print(getTopology(slaves), slaves);
     }
     catch (std::exception const& e)
