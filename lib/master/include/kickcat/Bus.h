@@ -320,7 +320,7 @@ namespace kickcat
         std::size_t referenceIndex() const;
         nanoseconds delaysFromReference(std::vector<Slave> const& slaves, std::vector<DcPassTiming> const& timings,
                                         std::size_t reference, std::vector<nanoseconds>& delays,
-                                        std::vector<bool>& timed) const;
+                                        std::vector<bool>& timed, std::vector<bool>& relayed) const;
         bool findRingPorts(std::size_t& head, uint8_t& head_port, std::size_t& tail, uint8_t& tail_port);
         void measureRing(std::size_t head, uint8_t head_port);
 
@@ -440,6 +440,11 @@ namespace kickcat
         uint16_t dc_latch_count_{0};                  // slaves latching the receive times in enableDC()
         int32_t dc_latch_previous_{-1};
         std::vector<Slave> dc_measure_;               // DL status and receive times of the broken ring
+        std::vector<Slave> dc_measured_;              // the slaves that answered, for the bus tree
+        std::vector<std::size_t> dc_measured_index_;
+        std::vector<nanoseconds> dc_scratch_delays_;  // break handling buffers, sized at enableDC()
+        std::vector<bool> dc_scratch_tail_;
+        std::vector<bool> dc_scratch_relayed_;
         std::vector<uint8_t> dc_measure_reads_;       // per slave: answered reads (bit 0: DL status, bit 1: times)
         std::vector<uint8_t> dc_measure_attempts_;
 

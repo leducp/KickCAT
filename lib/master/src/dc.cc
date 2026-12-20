@@ -179,6 +179,16 @@ namespace kickcat
             dc_delay_target_.push_back(slave.delay);
         }
         dc_delay_written_ = dc_delay_target_;
+        dc_measure_.assign(slaves_.size(), Slave{});
+        dc_measured_.assign(slaves_.size(), Slave{});
+        dc_measured_index_.reserve(slaves_.size());
+        dc_scratch_delays_.reserve(slaves_.size());
+        dc_scratch_tail_.reserve(slaves_.size());
+        dc_scratch_relayed_.reserve(slaves_.size());
+        dc_measure_tail_.reserve(slaves_.size());
+        dc_measure_mode_.reserve(slaves_.size());
+        dc_measure_reads_.reserve(slaves_.size());
+        dc_measure_attempts_.reserve(slaves_.size());
         dc_delay_attempts_.assign(slaves_.size(), 0);
         dc_delay_cursor_ = 0;
         dc_delay_sent_ = dc_delay_target_;
@@ -739,12 +749,12 @@ namespace kickcat
 
     nanoseconds Bus::delaysFromReference(std::vector<Slave> const& slaves, std::vector<DcPassTiming> const& timings,
                                          std::size_t reference, std::vector<nanoseconds>& delays,
-                                         std::vector<bool>& timed) const
+                                         std::vector<bool>& timed, std::vector<bool>& relayed) const
     {
         DcPassTiming const& ref = timings[reference];
         delays.assign(slaves.size(), 0ns);
         timed.assign(slaves.size(), false);
-        std::vector<bool> relayed(slaves.size(), false);
+        relayed.assign(slaves.size(), false);
         for (std::size_t i = 0; i < slaves.size(); ++i)
         {
             if (not slaves[i].isDCSupport())
@@ -777,7 +787,8 @@ namespace kickcat
 
         std::vector<nanoseconds> delays;
         std::vector<bool> timed;
-        dc_prefill_shift_ = delaysFromReference(slaves_, dc_forward_, reference, delays, timed);
+        std::vector<bool> relayed_slaves;
+        dc_prefill_shift_ = delaysFromReference(slaves_, dc_forward_, reference, delays, timed, relayed_slaves);
         dc_prefill_shift_target_ = dc_prefill_shift_;
 
         int relayed = 0;
@@ -1062,7 +1073,8 @@ namespace kickcat
     {
         std::size_t const n = slaves_.size();
 
-        std::vector<bool> tail(n, false);
+        std::vector<bool>& tail = dc_scratch_tail_;
+        tail.assign(n, false);
         if (cut < n)
         {
             for (std::size_t i = 0; i < n; ++i)
@@ -1145,8 +1157,10 @@ namespace kickcat
         }
         nanoseconds const origin = passage(reference);
 
-        std::vector<nanoseconds> delays = dc_delay_target_;
-        std::vector<bool> relayed(n, false);
+        std::vector<nanoseconds>& delays = dc_scratch_delays_;
+        delays.assign(dc_delay_target_.begin(), dc_delay_target_.end());
+        std::vector<bool>& relayed = dc_scratch_relayed_;
+        relayed.assign(n, false);
         for (std::size_t i = 0; i < n; ++i)
         {
             if (slaves_[i].isDCSupport() and timedOnItsSide(i))
@@ -1156,8 +1170,8 @@ namespace kickcat
             }
         }
         dc_prefill_shift_target_ = shiftRelayedDelays(delays, relayed);
-        dc_delay_target_ = delays;
-        dc_measure_tail_ = tail;
+        dc_delay_target_.assign(delays.begin(), delays.end());
+        dc_measure_tail_.assign(tail.begin(), tail.end());
         dc_delay_attempts_.assign(n, 0);
         dc_delays_pending_ = true;
     }
@@ -1229,12 +1243,6 @@ namespace kickcat
                 // or to the same count twice in a row (slaves gone): a copy lost leaves its side with older times.
                 if (dc_measure_latched_)
                 {
-                    dc_measure_.assign(n, Slave{});
-                    for (std::size_t i = 0; i < n; ++i)
-                    {
-                        dc_measure_[i].address = slaves_[i].address;
-                        dc_measure_[i].esc = slaves_[i].esc;
-                    }
                     dc_measure_reads_.assign(n, 0);
                     dc_measure_attempts_.assign(n, 0);
                     dc_measure_phase_ = RingMeasure::READ;
@@ -1294,6 +1302,9 @@ namespace kickcat
                 // times (sec. I 9.1.2): it is timed as wire.
                 if ((wkc == 0) and (not slaves_[i].isDCSupport()))
                 {
+                    Slave& slave = dc_measure_[i];
+                    std::fill(std::begin(slave.dc_received_time), std::end(slave.dc_received_time), 0ns);
+                    slave.dc_ecat_received_time = 0ns;
                     dc_measure_reads_[i] |= READ_RECEIVE_TIMES;
                     return DatagramState::OK;
                 }
@@ -1313,6 +1324,8 @@ namespace kickcat
                 }
                 return DatagramState::OK;
             };
+            static_assert(sizeof(status) <= 2 * sizeof(void*), "kept within std::function's inline storage");
+            static_assert(sizeof(times) <= 2 * sizeof(void*), "kept within std::function's inline storage");
             if (not (dc_measure_reads_[i] & READ_DL_STATUS))
             {
                 --budget;
@@ -1338,9 +1351,18 @@ namespace kickcat
 
     void Bus::applyRingMeasurement()
     {
-        // The slaves that answered, in scan order: the head processing order, then the redundancy side's.
-        std::vector<Slave> measured;
-        std::vector<std::size_t> index;
+        // The slaves that answered, in scan order: the head processing order, then the redundancy side's. Only the
+        // fields the bus tree and the frame walk use are copied, into buffers sized at enableDC().
+        std::size_t count = 0;
+        for (std::size_t i = 0; i < slaves_.size(); ++i)
+        {
+            if (dc_measure_reads_[i] == (READ_DL_STATUS | READ_RECEIVE_TIMES))
+            {
+                ++count;
+            }
+        }
+        dc_measured_.resize(count);
+        dc_measured_index_.clear();
         std::size_t reference = slaves_.size();
         for (std::size_t i = 0; i < slaves_.size(); ++i)
         {
@@ -1350,10 +1372,16 @@ namespace kickcat
             }
             if (&slaves_[i] == dc_slave_)
             {
-                reference = measured.size();
+                reference = dc_measured_index_.size();
             }
-            measured.push_back(dc_measure_[i]);
-            index.push_back(i);
+            Slave& measured = dc_measured_[dc_measured_index_.size()];
+            measured.address = slaves_[i].address;
+            measured.esc = slaves_[i].esc;
+            measured.dl_status = dc_measure_[i].dl_status;
+            std::copy(std::begin(dc_measure_[i].dc_received_time), std::end(dc_measure_[i].dc_received_time),
+                      std::begin(measured.dc_received_time));
+            measured.dc_ecat_received_time = dc_measure_[i].dc_ecat_received_time;
+            dc_measured_index_.push_back(i);
         }
         if (reference == slaves_.size())
         {
@@ -1364,7 +1392,7 @@ namespace kickcat
         std::vector<DcPassTiming> timings;
         try
         {
-            timings = timeReceivedTimes(measured);
+            timings = timeReceivedTimes(dc_measured_);
         }
         catch (Error const& e)
         {
@@ -1372,15 +1400,16 @@ namespace kickcat
             return;
         }
 
-        std::vector<nanoseconds> delays;
-        std::vector<bool> timed;
-        dc_prefill_shift_target_ = delaysFromReference(measured, timings, reference, delays, timed);
-        for (std::size_t m = 0; m < measured.size(); ++m)
+        std::vector<nanoseconds>& delays = dc_scratch_delays_;
+        std::vector<bool>& timed = dc_scratch_tail_;
+        dc_prefill_shift_target_ = delaysFromReference(dc_measured_, timings, reference, delays, timed,
+                                                       dc_scratch_relayed_);
+        for (std::size_t m = 0; m < dc_measured_.size(); ++m)
         {
             if (timed[m])
             {
-                dc_delay_target_[index[m]] = delays[m];
-                dc_info("DC slave %d delay is %" PRId64 " on the broken ring\n", measured[m].address, delays[m].count());
+                dc_delay_target_[dc_measured_index_[m]] = delays[m];
+                dc_info("DC slave %d delay is %" PRId64 " on the broken ring\n", dc_measured_[m].address, delays[m].count());
             }
         }
         dc_delay_attempts_.assign(slaves_.size(), 0);
@@ -1449,6 +1478,7 @@ namespace kickcat
             DelayWrite write{};
             write.delay = static_cast<uint32_t>(dc_delay_sent_[i].count());
             write.speed_counter_start = SPEED_COUNTER_START;
+            static_assert(sizeof(process) <= 2 * sizeof(void*), "kept within std::function's inline storage");
             link_->addDatagram(Command::FPWR, createAddress(slaves_[i].address, reg::DC_SYSTEM_TIME_DELAY), &write,
                                sizeof(write), process, ignored);
         }
