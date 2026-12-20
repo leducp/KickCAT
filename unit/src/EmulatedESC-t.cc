@@ -68,6 +68,10 @@ TEST(EmulatedESC, ecat_aprd_apwr_registers)
         {
             continue;   // live register: ECAT reads return the local copy of the system time
         }
+        if ((address >= reg::DC_RECEIVED_TIME) and (address < reg::DC_SYSTEM_TIME))
+        {
+            continue;   // receive times: ECAT writes latch, their data is discarded
+        }
 
         uint64_t read_test = 0;
         uint16_t wkc = 0;
@@ -122,6 +126,10 @@ TEST(EmulatedESC, ecat_fprd_fpwr_registers)
         if (address == reg::DC_SYSTEM_TIME)
         {
             continue;   // live register: ECAT reads return the local copy of the system time
+        }
+        if ((address >= reg::DC_RECEIVED_TIME) and (address < reg::DC_SYSTEM_TIME))
+        {
+            continue;   // receive times: ECAT writes latch, their data is discarded
         }
 
         header.address = createAddress(slave_address, address);
@@ -209,6 +217,10 @@ TEST(EmulatedESC, ecat_bxx_registers)
         {
             continue;   // live register: ECAT reads return the local copy of the system time
         }
+        if ((address >= reg::DC_RECEIVED_TIME) and (address < reg::DC_SYSTEM_TIME))
+        {
+            continue;   // receive times: ECAT writes latch, their data is discarded
+        }
 
         uint64_t read_test = 0;
         uint16_t wkc = 0;
@@ -241,6 +253,33 @@ TEST(EmulatedESC, ecat_bxx_registers)
         ASSERT_EQ(wkc, 6);
         ASSERT_EQ(header.address, createAddress(1, address));
         ASSERT_EQ(read_test, 0xDEAD0000BEEF0000);             // BRW wrote the data as received
+    }
+}
+
+TEST(EmulatedESC, ecat_write_to_receive_times_discards_data)
+{
+    EmulatedESC esc;
+
+    uint32_t const latched[4] = {0x11111111, 0x22222222, 0x33333333, 0x44444444};
+    uint32_t payload[4] = {0xCAFEDECA, 0xCAFEDECA, 0xCAFEDECA, 0xCAFEDECA};
+    DatagramHeader header{Command::BWR, 0, createAddress(0, reg::DC_RECEIVED_TIME), sizeof(payload), 0, 0, 0, 0};
+
+    for (Command command : {Command::BWR, Command::APWR, Command::BRW, Command::APRW})
+    {
+        esc.write(reg::DC_RECEIVED_TIME, latched, sizeof(latched));
+
+        uint16_t wkc = 0;
+        header.command = command;
+        header.address = createAddress(0, reg::DC_RECEIVED_TIME);
+        esc.processDatagram(&header, payload, &wkc);
+        EXPECT_NE(0, wkc);
+
+        uint32_t ports[4];
+        esc.read(reg::DC_RECEIVED_TIME, ports, sizeof(ports));
+        for (int p = 0; p < 4; ++p)
+        {
+            EXPECT_EQ(latched[p], ports[p]);
+        }
     }
 }
 

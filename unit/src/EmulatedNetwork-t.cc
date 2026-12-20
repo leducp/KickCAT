@@ -157,6 +157,103 @@ TEST(EmulatedNetwork, receive_time_latch_produces_ordered_deltas)
     EXPECT_GT(delta1, 0u);
 }
 
+TEST(EmulatedNetwork, receive_time_latch_only_on_addressed_escs)
+{
+    constexpr uint32_t SENTINEL = 0xA5A5A5A5;
+    auto slaves = makeSlaves(3);
+    for (size_t i = 0; i < slaves.size(); ++i)
+    {
+        uint16_t station = static_cast<uint16_t>(0x1000 + i);
+        slaves[i]->write(reg::STATION_ADDR, &station, sizeof(station));
+    }
+    EmulatedNetwork net(pointers(slaves));
+
+    auto latchWith = [&](Command command, uint16_t adp)
+    {
+        uint32_t sentinel[4] = {SENTINEL, SENTINEL, SENTINEL, SENTINEL};
+        for (auto& s : slaves)
+        {
+            s->write(reg::DC_RECEIVED_TIME, sentinel, sizeof(sentinel));
+        }
+
+        uint8_t dummy = 0;
+        Frame frame;
+        frame.addDatagram(0, command, createAddress(adp, reg::DC_RECEIVED_TIME), &dummy, sizeof(dummy));
+        frame.finalize();
+        net.route(frame);
+
+        std::vector<bool> latched;
+        for (auto& s : slaves)
+        {
+            uint32_t ports[4];
+            s->read(reg::DC_RECEIVED_TIME, ports, sizeof(ports));
+            latched.push_back(ports[0] != SENTINEL);
+        }
+        return latched;
+    };
+
+    EXPECT_EQ(latchWith(Command::FPWR, 0x1001),                     (std::vector<bool>{false, true,  false}));
+    EXPECT_EQ(latchWith(Command::BWR,  0),                          (std::vector<bool>{true,  true,  true }));
+
+    // Only BWR and FPWR latch: other addressed writes just count the WKC.
+    EXPECT_EQ(latchWith(Command::APWR, static_cast<uint16_t>(0 - 2)), (std::vector<bool>{false, false, false}));
+    EXPECT_EQ(latchWith(Command::APRW, static_cast<uint16_t>(0 - 2)), (std::vector<bool>{false, false, false}));
+    EXPECT_EQ(latchWith(Command::FPRW, 0x1001),                     (std::vector<bool>{false, false, false}));
+    EXPECT_EQ(latchWith(Command::BRW,  0),                          (std::vector<bool>{false, false, false}));
+}
+
+TEST(EmulatedNetwork, receive_time_latch_leaves_closed_ports_untouched)
+{
+    constexpr uint32_t SENTINEL = 0xA5A5A5A5;
+
+    auto latchedPorts = [&](EmulatedNetwork& net, std::vector<std::unique_ptr<EmulatedESC>>& slaves)
+    {
+        uint32_t sentinel[4] = {SENTINEL, SENTINEL, SENTINEL, SENTINEL};
+        for (auto& s : slaves)
+        {
+            s->write(reg::DC_RECEIVED_TIME, sentinel, sizeof(sentinel));
+        }
+
+        uint8_t dummy = 0;
+        Frame frame;
+        frame.addDatagram(0, Command::BWR, createAddress(0, reg::DC_RECEIVED_TIME), &dummy, sizeof(dummy));
+        frame.finalize();
+        net.route(frame);
+
+        std::vector<std::vector<bool>> latched;
+        for (auto& s : slaves)
+        {
+            uint32_t ports[4];
+            s->read(reg::DC_RECEIVED_TIME, ports, sizeof(ports));
+            latched.push_back({ports[0] != SENTINEL, ports[1] != SENTINEL,
+                               ports[2] != SENTINEL, ports[3] != SENTINEL});
+        }
+        return latched;
+    };
+
+    // Reversed slave: entered through port 1, port 0 closed.
+    {
+        auto slaves = makeSlaves(2);
+        EmulatedNetwork net(pointers(slaves));
+        net.connect(0, 1, 1, 1);
+        net.setInjection(0, 0);
+
+        auto latched = latchedPorts(net, slaves);
+        EXPECT_EQ(latched[0], (std::vector<bool>{true,  true, false, false}));
+        EXPECT_EQ(latched[1], (std::vector<bool>{false, true, false, false}));
+    }
+
+    // Plain line: the end slave's port 1 is closed.
+    {
+        auto slaves = makeSlaves(2);
+        EmulatedNetwork net(pointers(slaves));
+
+        auto latched = latchedPorts(net, slaves);
+        EXPECT_EQ(latched[0], (std::vector<bool>{true, true,  false, false}));
+        EXPECT_EQ(latched[1], (std::vector<bool>{true, false, false, false}));
+    }
+}
+
 TEST(EmulatedNetwork, intact_ring_routes_every_slave_on_the_nominal_path_only)
 {
     auto slaves = makeSlaves(3);
