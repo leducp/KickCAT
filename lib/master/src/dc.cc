@@ -223,263 +223,172 @@ namespace kickcat
 
     namespace
     {
-        // Find and consume an unconsumed port on parent (search order: 3 - 1 - 2 - 0)
-        uint8_t parentPort(uint8_t& consumed_ports)
+        // Frame walk over the bus tree, timing each DC slave's EPU passage from the entry of its segment
+        // (ESC datasheet sec. I, 9.1.2.2: links are symmetric and every ESC has the same forwarding delay).
+        class FrameWalk
         {
-            uint8_t parent_port = 0;
-            uint8_t b = consumed_ports;
+        public:
+            FrameWalk(std::vector<Slave> const& slaves, std::unordered_map<uint16_t, TopologyLink> const& topology)
+                : slaves_{slaves}
+                , entry_(slaves.size(), 0)
+                , children_(slaves.size())
+                , epu_(slaves.size(), 0ns)
+                , segment_(slaves.size(), NOT_TIMED)
+            {
+                std::unordered_map<uint16_t, std::size_t> index;
+                for (std::size_t i = 0; i < slaves_.size(); ++i)
+                {
+                    index[slaves_[i].address] = i;
+                }
 
-            if (b & Slave::PORT3)
-            {
-                parent_port = 3;
-                b &= ~Slave::PORT3;
-            }
-            else if (b & Slave::PORT1)
-            {
-                parent_port = 1;
-                b &= ~Slave::PORT1;
-            }
-            else if (b & Slave::PORT2)
-            {
-                parent_port = 2;
-                b &= ~Slave::PORT2;
-            }
-            else if (b & Slave::PORT0)
-            {
-                parent_port = 0;
-                b &= ~Slave::PORT0;
+                for (std::size_t i = 0; i < slaves_.size(); ++i)
+                {
+                    TopologyLink const& link = topology.at(slaves_[i].address);
+                    entry_[i] = link.entry_port;
+                    if (link.parent == slaves_[i].address)
+                    {
+                        roots_.push_back(i);
+                    }
+                    else
+                    {
+                        children_[index.at(link.parent)].push_back({link.parent_port, i});
+                    }
+                }
+
+                for (std::size_t root : roots_)
+                {
+                    start(root);
+                }
             }
 
-            consumed_ports = b;
-            return parent_port;
-        }
+            static constexpr std::size_t NOT_TIMED = static_cast<std::size_t>(-1);
+            static constexpr nanoseconds MAX_DELTA = nanoseconds(uint64_t(1) << 31);
+
+            // Segment the EPU time of a slave is relative to, NOT_TIMED if it could not be timed.
+            std::size_t segment(std::size_t i) const
+            {
+                return segment_[i];
+            }
+
+            nanoseconds epu(std::size_t i) const
+            {
+                return epu_[i];
+            }
+
+        private:
+            // Slaves without receive times on a single path forward like a wire: skip to the first slave that is
+            // timed, a leaf or a junction.
+            std::size_t wireEnd(std::size_t node) const
+            {
+                while ((not slaves_[node].hasReceiveTimes()) and (children_[node].size() == 1))
+                {
+                    node = children_[node][0].second;
+                }
+                return node;
+            }
+
+            // Time a subtree from an unknown instant: its EPU times are only comparable among themselves.
+            void start(std::size_t node)
+            {
+                std::size_t const end = wireEnd(node);
+                if (slaves_[end].hasReceiveTimes())
+                {
+                    visit(end, 0ns, segments_++);
+                    return;
+                }
+                for (auto const& [port, child] : children_[end])
+                {
+                    start(child);
+                }
+            }
+
+            void visit(std::size_t node, nanoseconds entry_time, std::size_t segment)
+            {
+                Slave const& slave = slaves_[node];
+                uint8_t const entry = entry_[node];
+
+                uint32_t const ecat = static_cast<uint32_t>(slave.dc_ecat_received_time.count());
+                uint32_t const in   = static_cast<uint32_t>(slave.dc_received_time[entry].count());
+                epu_[node] = entry_time + nanoseconds(static_cast<uint32_t>(ecat - in));
+                segment_[node] = segment;
+
+                for (auto const& [port, child] : children_[node])
+                {
+                    std::size_t const target = wireEnd(child);
+                    if (not slaves_[target].hasReceiveTimes())
+                    {
+                        start(child);
+                        continue;
+                    }
+
+                    uint8_t const previous = slave.previousOpenPort(entry, port);
+                    nanoseconds const round_trip = slave.receiveDelta(previous, port);
+                    nanoseconds const span = slaves_[target].receiveSpan(entry_[target]);
+                    if ((round_trip >= MAX_DELTA) or (span >= MAX_DELTA) or (span > round_trip))
+                    {
+                        start(target); // receive times that do not describe a round trip (closed ring)
+                        continue;
+                    }
+                    nanoseconds const link = (round_trip - span) / 2;
+                    visit(target, entry_time + slave.receiveDelta(entry, previous) + link, segment);
+                }
+            }
+
+            std::vector<Slave> const& slaves_;
+            std::vector<uint8_t> entry_;
+            std::vector<std::vector<std::pair<uint8_t, std::size_t>>> children_;
+            std::vector<std::size_t> roots_;
+            std::vector<nanoseconds> epu_;
+            std::vector<std::size_t> segment_;
+            std::size_t segments_{0};
+        };
     }
 
     void Bus::computePropagationDelay(nanoseconds master_time)
     {
-        // Get topology to find parent relationships
-        auto links = getTopology(slaves_);
-        if (not links)
+        auto topology = getTopology(slaves_);
+        if (not topology)
         {
-            throw Error{toString(static_cast<TopologyError>(links.error().value()))};
+            throw Error{toString(static_cast<TopologyError>(topology.error().value()))};
         }
-        std::unordered_map<uint16_t, uint16_t> topology;
-        for (auto const& [address, link] : *links)
+        FrameWalk walk(slaves_, *topology);
+
+        std::size_t reference = 0;
+        for (std::size_t i = 0; i < slaves_.size(); ++i)
         {
-            topology[address] = link.parent;
-        }
-
-        // Map to track consumed ports per slave (bitmap: ....3210)
-        std::unordered_map<uint16_t, uint8_t> consumed_ports;
-        // Map to track entry port per slave
-        std::unordered_map<uint16_t, uint8_t> entry_ports;
-
-        // Initialize consumed ports with active ports for all slaves
-        for (auto& slave : slaves_)
-        {
-            consumed_ports[slave.address] = slave.activePorts();
-        }
-
-        // Set DC reference slave time offset
-        dc_slave_->dc_time_offset = master_time - dc_slave_->dc_ecat_received_time;
-        dc_slave_->delay = 0ns;
-
-        // Process all slaves in order
-        uint16_t parenthold = 0;
-        for (auto& slave : slaves_)
-        {
-            if (slave.isDCSupport())
+            if (&slaves_[i] == dc_slave_)
             {
-                // Compute time offset from ref clock
-                slave.dc_time_offset = master_time - slave.dc_ecat_received_time;
-
-                // Find entry port (port with lowest timestamp)
-                uint8_t active = slave.activePorts();
-                int8_t active_port_count = 0;
-                int8_t active_port_numbers[4];
-                nanoseconds port_timestamps[4];
-
-                // Build list of active ports and their timestamps (order: 0, 3, 1, 2)
-                if (active & Slave::PORT0)
-                {
-                    active_port_numbers[active_port_count] = 0;
-                    port_timestamps[active_port_count] = slave.portTime(0);
-                    active_port_count++;
-                }
-                if (active & Slave::PORT3)
-                {
-                    active_port_numbers[active_port_count] = 3;
-                    port_timestamps[active_port_count] = slave.portTime(3);
-                    active_port_count++;
-                }
-                if (active & Slave::PORT1)
-                {
-                    active_port_numbers[active_port_count] = 1;
-                    port_timestamps[active_port_count] = slave.portTime(1);
-                    active_port_count++;
-                }
-                if (active & Slave::PORT2)
-                {
-                    active_port_numbers[active_port_count] = 2;
-                    port_timestamps[active_port_count] = slave.portTime(2);
-                    active_port_count++;
-                }
-
-                // Entry port is port with the lowest timestamp
-                uint8_t entry_port = 0;
-                if ((active_port_count > 1) and (port_timestamps[1] < port_timestamps[entry_port]))
-                {
-                    entry_port = 1;
-                }
-                if ((active_port_count > 2) and (port_timestamps[2] < port_timestamps[entry_port]))
-                {
-                    entry_port = 2;
-                }
-                if ((active_port_count > 3) and (port_timestamps[3] < port_timestamps[entry_port]))
-                {
-                    entry_port = 3;
-                }
-                entry_port = active_port_numbers[entry_port];
-                entry_ports[slave.address] = entry_port;
-
-                // Consume entry port from consumed ports
-                consumed_ports[slave.address] &= ~(1 << entry_port);
-
-                // Find DC parent (walk up parent chain until we find a DC slave or master)
-                Slave* parent_slave = nullptr;
-                uint16_t parent_address = topology[slave.address];
-
-                // Walk up parent chain until we find a DC slave or master
-                // Note: a slave that is its own parent (topology[address] == address) is connected to master
-                // Skip self to avoid finding ourselves as our own parent
-                if (parent_address != slave.address)
-                {
-                    while (parent_address != 0)
-                    {
-                        Slave* candidate = findSlaveByAddress(slaves_, parent_address);
-                        if (candidate and candidate->isDCSupport())
-                        {
-                            parent_slave = candidate;
-                            break;
-                        }
-
-                        if (parent_address == topology[parent_address])
-                        {
-                            break;
-                        }
-
-                        parent_address = topology[parent_address];
-                    }
-                }
-
-                // Only calculate propagation delay if slave has a DC parent and is not the DC reference
-                if (parent_slave != nullptr and &slave != dc_slave_)
-                {
-                    // Find port on parent this slave is connected to
-                    uint8_t parent_port = parentPort(consumed_ports[parent_slave->address]);
-
-                    // If parent has only one link (topology == 1), use parent's entry port
-                    if (parent_slave->countOpenPorts() == 1)
-                    {
-                        parent_port = entry_ports[parent_slave->address];
-                    }
-
-                    nanoseconds entry_to_prev_delta = 0ns;
-                    nanoseconds parent_prev_to_entry_delta = 0ns;
-
-                    // Round-trip time through the child branch as seen from the parent
-                    nanoseconds parent_port_to_prev_delta = parent_slave->portDelta(parent_port,
-                                                                                    parent_slave->prevPort(parent_port));
-
-                    // Round-trip time through this slave's own children (0 if leaf node)
-                    if (slave.countOpenPorts() > 1)
-                    {
-                        entry_to_prev_delta = slave.portDelta(slave.prevPort(entry_port), entry_port);
-                    }
-
-                    // Check if this slave is NOT the first child on this parent branch
-                    bool is_first_child = true;
-
-                    size_t current_index = 0;
-                    size_t parent_index = 0;
-                    for (size_t i = 0; i < slaves_.size(); ++i)
-                    {
-                        if (&slaves_[i] == &slave)
-                        {
-                            current_index = i;
-                        }
-                        if (&slaves_[i] == parent_slave)
-                        {
-                            parent_index = i;
-                        }
-                    }
-
-                    if (current_index > parent_index + 1)
-                    {
-                        for (size_t i = parent_index + 1; i < current_index; ++i)
-                        {
-                            if (slaves_[i].isDCSupport() and
-                                topology[slaves_[i].address] == parent_slave->address)
-                            {
-                                is_first_child = false;
-                                break;
-                            }
-                        }
-                    }
-
-                    if (not is_first_child)
-                    {
-                        parent_prev_to_entry_delta = parent_slave->portDelta(parent_slave->prevPort(parent_port),
-                                                                             entry_ports[parent_slave->address]);
-                    }
-
-                    // ESC-specific difference between processing and forwarding delay.
-                    // Should be parsed from the ESI per slave - 0 as fallback.
-                    constexpr nanoseconds tDiff = 0ns;
-
-                    // If child's internal round-trip exceeds parent's view of the branch,
-                    // the subtraction would yield a negative delay - negate dt1 to compensate.
-                    if (entry_to_prev_delta > parent_port_to_prev_delta)
-                    {
-                        entry_to_prev_delta = -entry_to_prev_delta;
-                    }
-
-                    // Spec formula: tAB = ((tA1 - tA0) - (tB1 - tB0) + tDiff) / 2
-                    nanoseconds prop_delay = (parent_port_to_prev_delta - entry_to_prev_delta + tDiff) / 2;
-                    slave.delay = prop_delay + parent_prev_to_entry_delta + parent_slave->delay;
-                }
-                else
-                {
-                    // No DC parent found (connected directly to master or through non-DC slaves)
-                    // Delay is 0 (or could be calculated differently if needed)
-                    slave.delay = 0ns;
-                }
-
-                // Clear parenthold since this branch has DC slave
-                parenthold = 0;
+                reference = i;
             }
-            else
+        }
+
+        for (std::size_t i = 0; i < slaves_.size(); ++i)
+        {
+            Slave& slave = slaves_[i];
+            if (not slave.isDCSupport())
             {
-                // Non-DC slave
-                uint16_t parent_address = topology[slave.address];
-
-                // If non-DC slave found on first position on branch, hold root parent
-                if (parent_address != 0 and parent_address != topology[parent_address])
-                {
-                    Slave* parent = findSlaveByAddress(slaves_, parent_address);
-                    if (parent and parent->countOpenPorts() > 2)
-                    {
-                        parenthold = parent_address;
-                    }
-                }
-
-                // If branch has no DC slaves, consume port on root parent
-                if (parenthold != 0 and slave.countOpenPorts() == 1)
-                {
-                    parentPort(consumed_ports[parenthold]);
-                    parenthold = 0;
-                }
+                continue;
             }
+
+            slave.dc_time_offset = master_time - slave.dc_ecat_received_time;
+            slave.delay = 0ns;
+
+            TopologyLink const& link = topology->at(slave.address);
+            if (link.entry_port != 0)
+            {
+                dc_info("DC slave %d is entered through port %d\n", slave.address, link.entry_port);
+            }
+            if (link.ambiguous)
+            {
+                dc_warning("DC slave %d: several wirings match the scan, its propagation delay may be wrong\n", slave.address);
+            }
+
+            if ((walk.segment(i) == FrameWalk::NOT_TIMED) or (walk.segment(i) != walk.segment(reference)))
+            {
+                dc_error("DC slave %d: no propagation delay measured from the reference clock\n", slave.address);
+                continue;
+            }
+            slave.delay = walk.epu(i) - walk.epu(reference);
         }
 
         // Apply propagation delay to slaves
