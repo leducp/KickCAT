@@ -61,18 +61,20 @@ namespace kickcat::kickui
     {
         bool operating_this = device.isOperating();
 
-        // Units stay visible always; while operating they are applied live (they
-        // are just conversion factors). Guard against non-positive values, which
-        // the Drive rejects.
-        ImGui::SeparatorText("Units");
+        // While operating, units are applied live.
+        // Guard against non-positive values, which the Drive rejects.
         bool changed = false;
-        changed |= ImGui::InputFloat("Encoder ticks / rev", &ticks_per_rev_);
-        changed |= ImGui::InputFloat("Gear ratio",          &gear_ratio_);
-        changed |= ImGui::InputFloat("Rated torque (Nm)",   &rated_torque_);
         bool units_ok = (ticks_per_rev_ > 0.0f) and (gear_ratio_ > 0.0f) and (rated_torque_ > 0.0f);
+        if (advanced("units", "Units") or not units_ok)
+        {
+            changed |= ImGui::InputFloat("Encoder ticks / rev", &ticks_per_rev_);
+            changed |= ImGui::InputFloat("Gear ratio",          &gear_ratio_);
+            changed |= ImGui::InputFloat("Rated torque (Nm)",   &rated_torque_);
+            units_ok = (ticks_per_rev_ > 0.0f) and (gear_ratio_ > 0.0f) and (rated_torque_ > 0.0f);
+        }
         if (not units_ok)
         {
-            ImGui::TextColored(COLOR_RED, "units must be > 0");
+            ImGui::TextColored(COLOR_RED, "Units must be > 0.");
         }
         else if (changed and operating_this)
         {

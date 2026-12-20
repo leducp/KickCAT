@@ -1,3 +1,5 @@
+#include <algorithm>
+#include <array>
 #include <cfloat>
 #include <cstdint>
 #include <cstdio>
@@ -249,6 +251,16 @@ namespace kickcat::kickui
                 ImGui::SameLine();
                 operationControls();
             }
+            std::array<Choice<bool>, 2> const modes{{
+                {false, "Beginner", "Essential controls only"},
+                {true,  "Expert",   "Show every detail: profile override, drive units, jitter injection"},
+            }};
+            ImGui::SameLine();
+            float const modes_width = ImGui::CalcTextSize("Beginner").x + ImGui::CalcTextSize("Expert").x + px(4.0f * 9.0f + 4.0f);
+            alignRight(modes_width);
+            bool const was_expert = expert_;
+            segmented<bool>("##mode", modes, expert_);
+            setExpert(expert_, expert_ != was_expert);
             ImGui::EndChild();
         }
 
@@ -515,35 +527,22 @@ namespace kickcat::kickui
             {
                 case Page::bus:
                 {
-                    pageHeader("Bus topology", "What the master sees from each slave's port links.");
-                    TopologyView::SimHooks hooks;
-#ifdef __linux__
-                    hooks.running         = sim_proc_.running();
-                    hooks.broken_links    = &sim_proc_.brokenLinks();
-                    hooks.set_link_broken = [this](int a, int b, bool broken)
-                    {
-                        sim_proc_.setLinkBroken(a, b, broken);
-                    };
-#endif
-                    topo_view_.render(session_, scene_,
-                                      [this](int i) { return slaveLabel(i); }, bus_lost_, hooks);
+                    busPage();
                     break;
                 }
                 case Page::device:
                 {
-                    renderDeviceDetail();
+                    devicePage();
                     break;
                 }
                 case Page::clocks:
                 {
-                    pageHeader("Distributed clocks", nullptr);
-                    renderDcPanel();
+                    clocksPage();
                     break;
                 }
                 case Page::log:
                 {
-                    pageHeader("Log", "Bus events since connect, and the error counters of each slave.");
-                    renderDiagnostics(session_.snapshot());
+                    logPage();
                     break;
                 }
                 case Page::simulator:
@@ -893,30 +892,46 @@ namespace kickcat::kickui
             }
         }
 
-        ImVec4 slaveStateColor(int slave_index)
-        {
-            return esmColor(session_.slaveAlStatus(slave_index), bus_lost_);
-        }
-
         void connectPage()
         {
-            pageHeader("Connect to a bus", "Pick the network interface of the EtherCAT bus. Detect probes each interface for an EtherCAT network.");
+            pageHeader("Connect to a bus", "Pick the interface of the EtherCAT bus, then connect. Probe checks each interface for an EtherCAT network.");
 
-            // The simulator pseudo-interface "tap:client" shows its friendly
-            // description instead of the raw connection string. Probed interfaces
-            // carry their detection outcome.
-            auto ifaceLabel = [this](NetworkInterface const& nif) -> std::string
+            auto const& ifaces = session_.interfaces();
+            bool const has_iface = (iface_index_ >= 0) and (iface_index_ < static_cast<int>(ifaces.size()));
+
+            ImGui::Spacing();
+            float const line   = ImGui::GetTextLineHeight();
+            float const height = 2.0f * line + px(12.0f);
+            for (int i = 0; i < static_cast<int>(ifaces.size()); ++i)
             {
-                std::string label;
-                if (nif.name == "tap:client")
+                NetworkInterface const& nif = ifaces[i];
+                ImGui::PushID(i);
+                bool const selected = (i == iface_index_);
+                ImVec2 const at = ImGui::GetCursorScreenPos();
+                float const width = ImGui::GetContentRegionAvail().x;
+                if (ImGui::Selectable("##iface", selected, ImGuiSelectableFlags_None, ImVec2(width, height)))
                 {
-                    label = nif.description;
+                    iface_index_ = i;
                 }
-                else
+
+                ImDrawList* drawing = ImGui::GetWindowDrawList();
+                ImVec2 const end(at.x + width, at.y + height);
+                drawing->AddRect(at, end, color::LINE, px(6.0f));
+                float const ring = px(7.0f);
+                ImVec2 const centre_dot(at.x + px(16.0f), at.y + height / 2.0f);
+                ImU32 ring_color = color::DIM;
+                if (selected)
                 {
-                    label = nif.name + "  (" + nif.description + ")";
+                    ring_color = color::ACCENT;
+                    drawing->AddCircleFilled(centre_dot, ring - px(3.0f), color::ACCENT);
                 }
-                int found = session_.detectResult(nif.name);
+                drawing->AddCircle(centre_dot, ring, ring_color, 0, px(2.0f));
+
+                std::string name = nif.name;
+                std::string const& description = nif.description;
+                int const found = session_.detectResult(nif.name);
+                std::string result;
+                Tone tone = Tone::idle;
                 if (found > 0)
                 {
                     char const* plural = "s";
@@ -924,42 +939,38 @@ namespace kickcat::kickui
                     {
                         plural = "";
                     }
-                    label += ", EtherCAT: " + std::to_string(found) + " slave" + plural;
+                    result = "EtherCAT, " + std::to_string(found) + " slave" + plural;
+                    tone = Tone::ok;
                 }
                 else if (found == 0)
                 {
-                    label += ", no EtherCAT";
+                    result = "No EtherCAT";
                 }
-                return label;
-            };
-
-            auto const& ifaces = session_.interfaces();
-            bool const has_iface = (iface_index_ >= 0) and (iface_index_ < static_cast<int>(ifaces.size()));
-            std::string preview = "(no interface)";
-            if (has_iface)
+                float text_end = end.x - px(12.0f);
+                if (not result.empty())
+                {
+                    text_end -= ImGui::CalcTextSize(result.c_str()).x + px(18.0f) + px(12.0f);
+                }
+                float const text_x = at.x + px(34.0f);
+                ImVec4 const clip(text_x, at.y, text_end, end.y);
+                drawing->AddText(nullptr, 0.0f, ImVec2(text_x, at.y + px(6.0f)), color::INK, name.c_str(), nullptr, 0.0f, &clip);
+                drawing->AddText(nullptr, 0.0f, ImVec2(text_x, at.y + px(6.0f) + line), color::MUTED, description.c_str(), nullptr, 0.0f, &clip);
+                if (not result.empty())
+                {
+                    float const pill_width = ImGui::CalcTextSize(result.c_str()).x + px(18.0f);
+                    ImVec2 const back = ImGui::GetCursorScreenPos();
+                    ImGui::SetCursorScreenPos(ImVec2(end.x - pill_width - px(12.0f), at.y + (height - line - px(2.0f)) / 2.0f));
+                    pill(result.c_str(), tone);
+                    ImGui::SetCursorScreenPos(back);
+                }
+                ImGui::PopID();
+            }
+            if (ifaces.empty())
             {
-                preview = ifaceLabel(ifaces[iface_index_]);
+                note("No network interface found. Refresh the list.");
             }
 
             ImGui::Spacing();
-            row("Interface");
-            if (ImGui::BeginCombo("##iface", preview.c_str()))
-            {
-                for (int i = 0; i < static_cast<int>(ifaces.size()); ++i)
-                {
-                    bool selected = (i == iface_index_);
-                    if (ImGui::Selectable(ifaceLabel(ifaces[i]).c_str(), selected))
-                    {
-                        iface_index_ = i;
-                    }
-                    if (selected)
-                    {
-                        ImGui::SetItemDefaultFocus();
-                    }
-                }
-                ImGui::EndCombo();
-            }
-
             ImGui::BeginDisabled(session_.isConnecting());
             row("Bus cycle (ms)");
             ImGui::SetNextItemWidth(px(120.0f));
@@ -988,7 +999,12 @@ namespace kickcat::kickui
             }
             else if (session_.isDetecting())
             {
-                probe_reason = "Detecting";
+                probe_reason = "Probing";
+            }
+            char const* refresh_reason = nullptr;
+            if (session_.isConnecting())
+            {
+                refresh_reason = "Connecting";
             }
 
             ImGui::Spacing();
@@ -1006,29 +1022,23 @@ namespace kickcat::kickui
                 session_.connect(ifaces[iface_index_].name);
             }
             ImGui::SameLine();
-            char const* refresh_reason = nullptr;
-            if (session_.isConnecting())
-            {
-                refresh_reason = "Connecting";
-            }
-            if (button("Refresh", Look::plain, refresh_reason, "List the network interfaces again"))
-            {
-                session_.refreshInterfaces();
-            }
-            ImGui::SameLine();
-            if (button("Detect", Look::plain, probe_reason,
+            if (button("Probe", Look::plain, probe_reason,
                        "Probe each interface for an EtherCAT network\n"
                        "(broadcast read; the answer count is the number of slaves)"))
             {
                 session_.detectNetworks();
                 detect_was_running_ = true;
             }
-
+            ImGui::SameLine();
+            if (button("Refresh", Look::plain, refresh_reason, "List the network interfaces again"))
+            {
+                session_.refreshInterfaces();
+            }
             if (session_.isDetecting())
             {
                 ImGui::SameLine();
                 ImGui::AlignTextToFramePadding();
-                muted("Detecting...");
+                muted("Probing...");
             }
             else
             {
@@ -1170,43 +1180,296 @@ namespace kickcat::kickui
             ImGui::EndTable();
         }
 
-        // Distributed-clock discipline: shows the master soft-PLL locking the RT
-        // cadence to the DC reference, with a live phase-error plot, plus jitter
-        // injection knobs (master-side and simulator reference clock) to exercise it.
-        void renderDcPanel()
+        void tile(char const* label, char const* value, ImU32 ink = color::INK)
+        {
+            beginBox(Tone::idle);
+            muted(label);
+            ImGui::PushFont(nullptr, ImGui::GetStyle().FontSizeBase * 1.6f);
+            ImGui::PushStyleColor(ImGuiCol_Text, ink);
+            ImGui::TextUnformatted(value);
+            ImGui::PopStyleColor();
+            ImGui::PopFont();
+            endBox();
+        }
+
+        void busPage()
+        {
+            pageHeader("Bus", "The slaves' EtherCAT states, how they are wired, and the health of each link.");
+            auto snap = session_.snapshot();
+
+            if (bus_lost_)
+            {
+                beginBox(Tone::bad);
+                ImGui::TextUnformatted("Bus communication lost: the slaves stopped answering (simulator stopped or cable down).");
+                endBox();
+            }
+
+            int in_op = 0;
+            int in_error = 0;
+            uint64_t lost = 0;
+            std::array<int, 4> per_state{0, 0, 0, 0};
+            int in_boot = 0;
+            if (snap)
+            {
+                for (SlaveSnapshot const& s : snap->slaves)
+                {
+                    State const st = static_cast<State>(s.al_status & AL_STATE_MASK);
+                    if (st == State::INIT)        { per_state[0] += 1; }
+                    if (st == State::PRE_OP)      { per_state[1] += 1; }
+                    if (st == State::SAFE_OP)     { per_state[2] += 1; }
+                    if (st == State::OPERATIONAL) { per_state[3] += 1; }
+                    if (st == State::BOOT)        { in_boot += 1; }
+                    if (st == State::OPERATIONAL)
+                    {
+                        in_op += 1;
+                    }
+                    if (s.al_status & AL_ERROR_BIT)
+                    {
+                        in_error += 1;
+                    }
+                    for (int p = 0; p < 4; ++p)
+                    {
+                        lost += s.stats.lost_total[p];
+                    }
+                }
+            }
+
+            if (ImGui::BeginTable("##tiles", 4, ImGuiTableFlags_SizingStretchSame))
+            {
+                char value[32];
+                ImGui::TableNextColumn();
+                tile("Slaves", std::to_string(slaveCount()).c_str());
+                ImGui::TableNextColumn();
+                tile("In OP", std::to_string(in_op).c_str());
+                ImGui::TableNextColumn();
+                std::snprintf(value, sizeof(value), "%d", in_error);
+                ImU32 error_ink = color::INK;
+                if (in_error > 0)
+                {
+                    error_ink = color::BAD;
+                }
+                tile("In error", value, error_ink);
+                ImGui::TableNextColumn();
+                std::snprintf(value, sizeof(value), "%llu", static_cast<unsigned long long>(lost));
+                ImU32 lost_ink = color::INK;
+                if (lost > 0)
+                {
+                    lost_ink = color::WARN;
+                }
+                tile("Lost links", value, lost_ink);
+                ImGui::EndTable();
+            }
+
+            esmLadder(per_state);
+            if (in_boot > 0)
+            {
+                char boot[96];
+                std::snprintf(boot, sizeof(boot), "%d slave(s) in BOOT, the bootloader state for firmware updates.", in_boot);
+                note(boot);
+            }
+
+            section("Topology");
+            TopologyView::SimHooks hooks;
+#ifdef __linux__
+            hooks.running         = sim_proc_.running();
+            hooks.broken_links    = &sim_proc_.brokenLinks();
+            hooks.set_link_broken = [this](int a, int b, bool broken)
+            {
+                sim_proc_.setLinkBroken(a, b, broken);
+            };
+#endif
+            topo_view_.render(session_, scene_,
+                              [this](int i) { return slaveLabel(i); }, bus_lost_, hooks);
+
+            links(snap);
+        }
+
+        void esmLadder(std::array<int, 4> const& per_state)
+        {
+            section("EtherCAT state machine", "what each state allows, and what the master sets up on the way up");
+            static constexpr char const* ALLOWS[4] = {"Registers only", "Mailbox: SDO, FoE", "Inputs valid, outputs safe", "Outputs applied"};
+            std::array<ImU32, 4> const dots{color::INIT, color::ACCENT, color::WARN, color::OK};
+            std::array<Tone, 4> const tones{Tone::idle, Tone::busy, Tone::warn, Tone::ok};
+            if (ImGui::BeginTable("##esm", 7, ImGuiTableFlags_SizingStretchProp))
+            {
+                for (int i = 0; i < 4; ++i)
+                {
+                    ImGui::TableSetupColumn(nullptr, ImGuiTableColumnFlags_WidthStretch, 1.0f);
+                    if (i < 3)
+                    {
+                        ImGui::TableSetupColumn(nullptr, ImGuiTableColumnFlags_WidthFixed, px(24.0f));
+                    }
+                }
+                for (int i = 0; i < 4; ++i)
+                {
+                    ImGui::TableNextColumn();
+                    Tone tone = Tone::idle;
+                    if (per_state[i] > 0)
+                    {
+                        tone = tones[i];
+                    }
+                    beginBox(tone);
+                    dot(dots[i]);
+                    ImGui::SameLine();
+                    ImGui::TextUnformatted(STATE_BUTTONS[i].label);
+                    if (per_state[i] > 0)
+                    {
+                        ImGui::SameLine();
+                        char const* plural = "s";
+                        if (per_state[i] == 1)
+                        {
+                            plural = "";
+                        }
+                        char count[24];
+                        std::snprintf(count, sizeof(count), "%d slave%s", per_state[i], plural);
+                        muted(count);
+                    }
+                    muted(ALLOWS[i]);
+                    endBox();
+                    if (i < 3)
+                    {
+                        ImGui::TableNextColumn();
+                        ImGui::SetCursorPosY(ImGui::GetCursorPosY() + ImGui::GetTextLineHeight());
+                        muted("->");
+                    }
+                }
+                ImGui::EndTable();
+            }
+            note("INIT to PRE-OP: mailbox sync managers (SM0/SM1).\n"
+                 "PRE-OP to SAFE-OP: PDO mapping of the mapped slaves (SM2/SM3, FMMUs) and DC; the cyclic loop starts.\n"
+                 "SAFE-OP to OP: outputs become valid.");
+        }
+
+        void links(std::shared_ptr<const BusSnapshot> const& snap)
+        {
+            section("Links", "lost links and receive errors per port, since connect or the last reset");
+            char const* reset_reason = nullptr;
+            if (not session_.isConnected())
+            {
+                reset_reason = "Connect to a bus first";
+            }
+            if (smallButton("Reset counters", Look::plain, reset_reason,
+                            "Totals accumulate here; the slaves' own counters clear themselves before they saturate"))
+            {
+                session_.clearErrorCounters();
+            }
+            if (not snap or snap->slaves.empty())
+            {
+                return;
+            }
+            if (not ImGui::BeginTable("##links", 6, ImGuiTableFlags_Borders | ImGuiTableFlags_RowBg | ImGuiTableFlags_SizingStretchProp))
+            {
+                return;
+            }
+            ImGui::TableSetupColumn("Slave", ImGuiTableColumnFlags_WidthFixed, px(130.0f));
+            for (int p = 0; p < 4; ++p)
+            {
+                char header[16];
+                std::snprintf(header, sizeof(header), "Port %d", p);
+                ImGui::TableSetupColumn(header);
+            }
+            ImGui::TableSetupColumn("AL status", ImGuiTableColumnFlags_WidthStretch, 2.0f);
+            ImGui::TableHeadersRow();
+            for (int i = 0; i < static_cast<int>(snap->slaves.size()); ++i)
+            {
+                SlaveSnapshot const& s = snap->slaves[i];
+                bool const err = (s.al_status & AL_ERROR_BIT) != 0;
+                ImGui::TableNextRow();
+                ImGui::TableNextColumn();
+                char const* suffix = "";
+                if (err)
+                {
+                    suffix = " ERR";
+                }
+                ImGui::TextColored(esmColor(s.al_status), "S%d  %s%s", slaveLabel(i), stateLabel(s.al_status), suffix);
+                for (int p = 0; p < 4; ++p)
+                {
+                    ImGui::TableNextColumn();
+                    ImGui::BeginGroup();
+                    if (s.port_com[p])
+                    {
+                        ImGui::TextColored(COLOR_GREEN, "up");
+                    }
+                    else
+                    {
+                        ImGui::TextDisabled("no link");
+                    }
+                    ImGui::SameLine();
+                    ImVec4 counts = vec(color::MUTED);
+                    if ((s.stats.lost_total[p] > 0) or (s.stats.rxerr_total[p] > 0))
+                    {
+                        counts = COLOR_YELLOW;
+                    }
+                    ImGui::TextColored(counts, "%llu/%llu",
+                                       static_cast<unsigned long long>(s.stats.lost_total[p]),
+                                       static_cast<unsigned long long>(s.stats.rxerr_total[p]));
+                    ImGui::EndGroup();
+                    ImGui::SetItemTooltip("Port %d: %llu lost links, %llu receive errors", p,
+                                          static_cast<unsigned long long>(s.stats.lost_total[p]),
+                                          static_cast<unsigned long long>(s.stats.rxerr_total[p]));
+                }
+                ImGui::TableNextColumn();
+                if (err)
+                {
+                    ImGui::TextColored(COLOR_RED, "0x%04X %s", s.stats.al_status_code, ALStatus_to_string(s.stats.al_status_code));
+                }
+                if (s.stats.saturated)
+                {
+                    ImGui::TextColored(COLOR_RED, "counters saturated");
+                }
+                if (not err and not s.stats.saturated)
+                {
+                    ImGui::TextDisabled("-");
+                }
+            }
+            ImGui::EndTable();
+        }
+
+        // Distributed-clock discipline: the master soft-PLL locking the RT cadence to the
+        // DC reference, with a live phase-error plot and, in Expert, jitter injection to exercise it.
+        void clocksPage()
         {
             auto snap = session_.snapshot();
-            if ((not snap) or (not snap->dc.active))
+            bool const active = snap and snap->dc.active;
+            heading("Distributed clocks");
+            if (active)
             {
-                ImGui::TextDisabled("Distributed clocks are not disciplining.");
-                ImGui::TextWrapped("Enable DC before connecting and operate the bus: the master "
-                                   "phase-locks its cycle to the reference clock (soft PLL).");
+                ImGui::SameLine();
+                DcStats const& dc = snap->dc;
+                if (dc.locked)
+                {
+                    pill("PLL locked", Tone::ok);
+                }
+                else
+                {
+                    pill("PLL acquiring", Tone::warn);
+                }
+                if (dc.overran)
+                {
+                    ImGui::SameLine();
+                    pill("Cycle overrun", Tone::bad);
+                }
+            }
+            note("The master's cycle is phase-locked to the DC reference clock. Phase error is how far each "
+                 "wake-up lands from its target instant; the PLL drives it to zero.");
+            ImGui::Separator();
+
+            if (not active)
+            {
+                info("Distributed clocks are not disciplining. Enable DC on the connect page and operate the bus.");
                 dc_phase_history_.clear();
                 dc_filt_history_.clear();
                 return;
             }
-
             DcStats const& dc = snap->dc;
 
-            if (dc.locked) { ImGui::TextColored(COLOR_GREEN, "\xe2\x97\x8f PLL LOCKED"); }
-            else           { ImGui::TextColored(COLOR_YELLOW, "\xe2\x97\x8f PLL acquiring..."); }
-            if (dc.overran)
-            {
-                ImGui::SameLine();
-                ImGui::TextColored(COLOR_RED, "  cycle overrun");
-            }
-
-            ImGui::TextWrapped("The master's cycle is phase-locked to the DC reference clock. "
-                               "Phase error is how far each wake-up lands from the target instant; "
-                               "the PLL drives it to zero and reports LOCKED once it stays small.");
-
-            // The RT loop updates far faster than we render, so downsample to a fixed cadence:
-            // the numbers and the plot advance ~10x/s, slow enough to read and stable to compare.
+            // The RT loop updates far faster than we render: sample at 10 Hz so the numbers
+            // stay readable and the plot comparable.
             constexpr size_t MAX_SAMPLES = 480;   // ~48 s of history at 10 Hz
             double const t = ImGui::GetTime();
             if (t >= dc_next_sample_t_)
             {
-                dc_next_sample_t_ = t + 0.1;   // 10 Hz
+                dc_next_sample_t_ = t + 0.1;
                 dc_disp_phase_ns_ = dc.phase_error_ns;
                 dc_disp_filt_ns_  = dc.filtered_error_ns;
                 dc_phase_history_.push_back(static_cast<float>(dc.phase_error_ns) / 1000.0f);
@@ -1221,34 +1484,53 @@ namespace kickcat::kickui
                 }
             }
 
-            ImGui::Separator();
-            // Explanation first, value last: the label stays put while only the trailing number
-            // changes width (a value-first layout makes the text jump around as the digits change).
-            ImGui::Text("phase error, raw this cycle: %+lld ns", static_cast<long long>(dc_disp_phase_ns_));
-            ImGui::Text("filtered error, EMA the lock test watches: %+lld ns",
-                        static_cast<long long>(dc_disp_filt_ns_));
-            ImGui::Text("peak |phase|, recent spikes (~1s fade): %lld ns",
-                        static_cast<long long>(dc.phase_peak_ns));
-            ImGui::Text("samples since bring-up: %llu", static_cast<unsigned long long>(dc.samples));
+            if (ImGui::BeginTable("##dc_tiles", 4, ImGuiTableFlags_SizingStretchSame))
+            {
+                char value[32];
+                ImGui::TableNextColumn();
+                std::snprintf(value, sizeof(value), "%+lld ns", static_cast<long long>(dc_disp_phase_ns_));
+                tile("Phase error, this cycle", value);
+                ImGui::TableNextColumn();
+                std::snprintf(value, sizeof(value), "%+lld ns", static_cast<long long>(dc_disp_filt_ns_));
+                tile("Filtered error", value);
+                ImGui::TableNextColumn();
+                std::snprintf(value, sizeof(value), "%lld ns", static_cast<long long>(dc.phase_peak_ns));
+                tile("Recent peak", value);
+                ImGui::SetItemTooltip("Largest phase error lately; it decays over about a second");
+                ImGui::TableNextColumn();
+                std::snprintf(value, sizeof(value), "%llu", static_cast<unsigned long long>(dc.samples));
+                tile("Samples", value);
+                ImGui::EndTable();
+            }
 
-            // Live plot: raw phase error (noisy) and the filtered EMA overlaid on one graph,
-            // sharing a scale so the smoothing is visible against the raw jitter. Units: µs.
-            ImVec4 const raw_col = ImGui::GetStyleColorVec4(ImGuiCol_PlotLines);
-            ImGui::TextColored(raw_col, "raw"); ImGui::SameLine();
-            ImGui::TextColored(COLOR_GREEN, "filtered (EMA)"); ImGui::SameLine();
-            ImGui::TextDisabled("\xc2\xb5s");
+            section("Phase error, us", nullptr);
+            ImGui::SameLine();
+            ImGui::TextColored(vec(color::ACCENT), "raw");
+            ImGui::SameLine();
+            ImGui::TextColored(COLOR_GREEN, "filtered");
 
-            float lo = 0.0f, hi = 0.0f;   // include zero so the target line is always on screen
-            for (float v : dc_phase_history_) { if (v < lo) { lo = v; } if (v > hi) { hi = v; } }
-            for (float v : dc_filt_history_)  { if (v < lo) { lo = v; } if (v > hi) { hi = v; } }
+            float lo = 0.0f;   // include zero so the target line stays on screen
+            float hi = 0.0f;
+            for (float v : dc_phase_history_)
+            {
+                lo = std::min(lo, v);
+                hi = std::max(hi, v);
+            }
+            for (float v : dc_filt_history_)
+            {
+                lo = std::min(lo, v);
+                hi = std::max(hi, v);
+            }
             float span = hi - lo;
-            if (span < 0.001f) { span = 1.0f; }
+            if (span < 0.001f)
+            {
+                span = 1.0f;
+            }
             lo -= span * 0.1f;
             hi += span * 0.1f;
 
-            ImVec2 const plot_size(px(360.0f), px(90.0f));
-            ImGui::PlotLines("##dc_phase", dc_phase_history_.data(),
-                             static_cast<int>(dc_phase_history_.size()),
+            ImVec2 const plot_size(-FLT_MIN, px(160.0f));
+            ImGui::PlotLines("##dc_phase", dc_phase_history_.data(), static_cast<int>(dc_phase_history_.size()),
                              0, nullptr, lo, hi, plot_size);
             // Overlay the filtered series on the exact graph area PlotLines just used.
             if (dc_filt_history_.size() >= 2)
@@ -1261,127 +1543,193 @@ namespace kickcat::kickui
                 float const gw  = (rmax.x - style.FramePadding.x) - gx0;
                 float const gh  = (rmax.y - style.FramePadding.y) - gy0;
                 ImDrawList* dl = ImGui::GetWindowDrawList();
-                ImU32 const col = ImGui::GetColorU32(COLOR_GREEN);
                 size_t const m = dc_filt_history_.size();
                 float const dx = gw / static_cast<float>(m - 1);
                 for (size_t i = 1; i < m; ++i)
                 {
                     float const ya = gy0 + gh * (1.0f - (dc_filt_history_[i - 1] - lo) / (hi - lo));
                     float const yb = gy0 + gh * (1.0f - (dc_filt_history_[i]     - lo) / (hi - lo));
-                    dl->AddLine(ImVec2(gx0 + dx * (i - 1), ya), ImVec2(gx0 + dx * i, yb), col, 1.4f);
+                    dl->AddLine(ImVec2(gx0 + dx * (i - 1), ya), ImVec2(gx0 + dx * i, yb), color::OK, 1.4f);
                 }
             }
 
-            ImGui::Separator();
-            ImGui::TextDisabled("Jitter injection (to exercise the PLL)");
-
-            if (ImGui::SliderInt("master jitter (\xc2\xb5s)", &dc_master_jitter_us_, 0, 200))
+            bool const jitter_on = (dc_master_jitter_us_ > 0) or (dc_sim_jitter_us_ > 0);
+            if (advanced("jitter", "Jitter injection") or jitter_on)
             {
-                session_.setMasterJitter(static_cast<int64_t>(dc_master_jitter_us_) * 1000);
-            }
-            if (ImGui::IsItemHovered())
-            {
-                ImGui::SetTooltip("Delays each cyclic frame by a random 0..N \xc2\xb5s so the sampled\n"
-                                  "DC phase is perturbed and the PLL must correct it.");
-            }
-
+                row("Master jitter (us)");
+                if (ImGui::SliderInt("##master_jitter", &dc_master_jitter_us_, 0, 200))
+                {
+                    session_.setMasterJitter(static_cast<int64_t>(dc_master_jitter_us_) * 1000);
+                }
+                ImGui::SetItemTooltip("Delays each cyclic frame by a random 0..N us so the sampled\n"
+                                      "DC phase is perturbed and the PLL must correct it.");
 #ifdef __linux__
-            ImGui::BeginDisabled(not sim_proc_.running());
-            if (ImGui::SliderInt("sim ref-clock jitter (\xc2\xb5s)", &dc_sim_jitter_us_, 0, 200))
-            {
-                sim_proc_.setClockJitter(0, static_cast<int64_t>(dc_sim_jitter_us_) * 1000);
-            }
-            ImGui::EndDisabled();
-            if (ImGui::IsItemHovered())
-            {
-                ImGui::SetTooltip("Adds zero-mean noise to the simulated reference slave's\n"
-                                  "reported DC system time (node 0).");
-            }
+                char const* sim_reason = nullptr;
+                if (not sim_proc_.running())
+                {
+                    sim_reason = "Needs the simulator running";
+                }
+                row("Sim clock jitter (us)", sim_reason != nullptr);
+                beginGreyed(sim_reason);
+                if (ImGui::SliderInt("##sim_jitter", &dc_sim_jitter_us_, 0, 200))
+                {
+                    sim_proc_.setClockJitter(0, static_cast<int64_t>(dc_sim_jitter_us_) * 1000);
+                }
+                endGreyed(sim_reason);
+                if (sim_reason == nullptr)
+                {
+                    ImGui::SetItemTooltip("Adds zero-mean noise to the simulated reference slave's\n"
+                                          "reported DC system time (node 0).");
+                }
 #endif
+            }
         }
 
-        void renderDeviceDetail()
+        void devicePage()
         {
             Device* slave = session_.selectedDevice();
             if (slave == nullptr)
             {
-                ImGui::TextDisabled("Select a slave.");
+                pageHeader("Device", nullptr);
+                note("Select a slave in the list.");
                 return;
             }
 
-            ImGui::Text("%s", slave->name.c_str());
+            uint8_t const al = session_.slaveAlStatus(slave->index);
+            float const state_width = ImGui::CalcTextSize("INITPRE-OPSAFE-OPOP").x + px(4.0f * 18.0f + 6.0f);
+
+            ImGui::BeginGroup();
+            heading(slave->name.c_str());
             ImGui::SameLine();
             if (slave->isMotor())
             {
-                ImGui::TextColored(COLOR_DS402, "[DS402]");
-                if (slave->is_emulated)
-                {
-                    ImGui::SameLine();
-                }
+                pill("DS402", Tone::busy);
+                ImGui::SameLine();
+            }
+            if (slave->has_coe)
+            {
+                pill("CoE", Tone::idle);
+                ImGui::SameLine();
+            }
+            if (slave->has_foe)
+            {
+                pill("FoE", Tone::idle);
+                ImGui::SameLine();
+            }
+            if (slave->has_eoe)
+            {
+                pill("EoE", Tone::idle);
+                ImGui::SameLine();
             }
             if (slave->is_emulated)
             {
-                ImGui::TextDisabled("[emulated]");
-                if (ImGui::IsItemHovered())
-                {
-                    ImGui::SetTooltip("Device emulation (ESC config 0x141 bit 0): AL status\n"
+                pill("Emulated", Tone::idle);
+                ImGui::SetItemTooltip("Device emulation (ESC config 0x141 bit 0): AL status\n"
                                       "mirrors AL control, so the AL error bit only echoes the\n"
                                       "master's ack request. It is filtered from the state display.");
-                }
-            }
-            ImGui::TextDisabled("S%d  @%u  vendor 0x%08X  product 0x%08X",
-                                slaveLabel(slave->index), slave->address, slave->vendor_id, slave->product_code);
-
-            if (slave->has_coe)
-            {
-                // Override combo, built from the registry: slot 0 is "Auto" (follow
-                // detection), then one entry per selectable profile.
-                auto const& profiles = selectableProfiles();
-                std::vector<char const*> labels{"Auto"};
-                int current = 0;
-                for (size_t i = 0; i < profiles.size(); ++i)
-                {
-                    labels.push_back(profiles[i].name);
-                    if (profiles[i].profile == slave->forced_profile) { current = static_cast<int>(i + 1); }
-                }
-                ImGui::SetNextItemWidth(px(150.0f));
-                if (ImGui::Combo("Profile", &current, labels.data(), static_cast<int>(labels.size())))
-                {
-                    if (current == 0) { slave->forceProfile(Profile::Unknown); }
-                    else              { slave->forceProfile(profiles[current - 1].profile); }
-                }
                 ImGui::SameLine();
-                ImGui::TextDisabled("(detected: %s)", profileInfo(slave->detected_profile).name);
             }
+            ImGui::NewLine();
+            char ids[128];
+            std::snprintf(ids, sizeof(ids), "S%d  @%u  vendor 0x%08X  product 0x%08X",
+                          slaveLabel(slave->index), slave->address, slave->vendor_id, slave->product_code);
+            muted(ids);
+            ImGui::EndGroup();
 
-            // EtherCAT FSM state: slave-level, common to all tabs.
-            ImGui::Separator();
-            uint8_t al = session_.slaveAlStatus(slave->index);
-            ImGui::TextUnformatted("EtherCAT:");
             ImGui::SameLine();
-            if (al & AL_ERROR_BIT)
+            if (ImGui::GetContentRegionAvail().x < state_width)
             {
-                ImGui::TextColored(slaveStateColor(slave->index), "%s (error)", stateLabel(al));
+                ImGui::NewLine();   // no room beside the name: the switch takes its own row
             }
             else
             {
-                ImGui::TextColored(slaveStateColor(slave->index), "%s", stateLabel(al));
+                alignRight(state_width);
+            }
+            ImGui::BeginGroup();
+            ImGui::AlignTextToFramePadding();
+            muted("ETHERCAT STATE");
+            ImGui::SameLine();
+            if (bus_lost_)
+            {
+                pill("unknown", Tone::idle);
+            }
+            else
+            {
+                pill(stateLabel(al), esmTone(al, false));
+            }
+            ImGui::PushID("esm");
+            State current = static_cast<State>(al & AL_STATE_MASK);
+            if (bus_lost_)
+            {
+                current = State::INVALID;
             }
             for (auto const& btn : STATE_BUTTONS)
             {
-                ImGui::SameLine();
-                if (ImGui::SmallButton(btn.label))
+                if (&btn != STATE_BUTTONS.data())
+                {
+                    ImGui::SameLine(0.0f, px(2.0f));
+                }
+                char tip[64];
+                std::snprintf(tip, sizeof(tip), "Request %s for this slave only", btn.label);
+                if (segment(btn.label, btn.state == current, tip, nullptr))
                 {
                     slave->requestState(static_cast<uint8_t>(btn.state));
                 }
             }
+            ImGui::PopID();
+            ImGui::EndGroup();
+            ImGui::Separator();
+
+            if (al & AL_ERROR_BIT)
+            {
+                beginBox(Tone::bad);
+                ImGui::Text("The slave reports an error in %s. Request a state to acknowledge it.", stateLabel(al));
+                endBox();
+            }
             std::string state_error = session_.stateActionError(slave->index);
             if (not state_error.empty())
             {
-                ImGui::TextColored(COLOR_RED, "%s", state_error.c_str());
+                beginBox(Tone::bad);
+                ImGui::TextUnformatted(state_error.c_str());
+                endBox();
             }
 
-            ImGui::Separator();
+            if (slave->has_coe)
+            {
+                ProfileInfo const& detected = profileInfo(slave->detected_profile);
+                if (advanced("profile", "Profile"))
+                {
+                    // Slot 0 is "Auto" (follow detection), then one entry per selectable profile.
+                    auto const& profiles = selectableProfiles();
+                    std::vector<char const*> labels{"Auto"};
+                    int current_profile = 0;
+                    for (size_t i = 0; i < profiles.size(); ++i)
+                    {
+                        labels.push_back(profiles[i].name);
+                        if (profiles[i].profile == slave->forced_profile)
+                        {
+                            current_profile = static_cast<int>(i + 1);
+                        }
+                    }
+                    row("Profile");
+                    ImGui::SetNextItemWidth(px(180.0f));
+                    if (ImGui::Combo("##profile", &current_profile, labels.data(), static_cast<int>(labels.size())))
+                    {
+                        if (current_profile == 0)
+                        {
+                            slave->forceProfile(Profile::Unknown);
+                        }
+                        else
+                        {
+                            slave->forceProfile(profiles[current_profile - 1].profile);
+                        }
+                    }
+                    ImGui::SameLine();
+                    char detected_text[96];
+                    std::snprintf(detected_text, sizeof(detected_text), "detected: %s", detected.name);
+                    muted(detected_text);
+                }
+            }
 
             // Scope panel widget IDs by slave so per-widget ImGui state (text
             // edits, table scroll) does not bleed across slave selection.
@@ -1405,114 +1753,98 @@ namespace kickcat::kickui
                 ImGui::EndTabBar();
             }
             ImGui::PopID();
-
             if (applicable == 0)
             {
-                ImGui::TextDisabled("No applicable panels for this slave "
-                                    "(no CoE mailbox / not a DS402 drive).");
+                note("Nothing more to show for this slave: it has no CoE mailbox and no process data to inspect.");
             }
         }
 
-        void renderDiagnostics(std::shared_ptr<const BusSnapshot> const& snap)
+        void logPage()
         {
-            if (session_.isConnected() and session_.redundancyEnabled())
+            pageHeader("Log", "Bus events, newest first; the last 500 are kept. The status bar shows only the unread ones.");
+            std::array<Choice<bool>, 2> const filters{{
+                {false, "All"},
+                {true,  "Errors"},
+            }};
+            segmented<bool>("##log_filter", filters, log_errors_only_);
+            ImGui::SameLine();
+            char const* ack_reason = nullptr;
+            if (event_log_.unacked() == 0)
             {
-                renderRedundancyStatus(snap and snap->redundancy_active);
+                ack_reason = "Nothing unread";
             }
-            if (bus_lost_)
+            if (smallButton("Mark all read", Look::plain, ack_reason))
             {
-                ImGui::TextColored(COLOR_RED, "Bus communication lost (simulator/cable down)");
-            }
-
-            char const* reset_reason = nullptr;
-            if (not session_.isConnected())
-            {
-                reset_reason = "Connect to a bus first";
-            }
-            if (smallButton("Reset error counters", Look::plain, reset_reason))
-            {
-                session_.clearErrorCounters();   // slaves + the GUI totals
+                event_log_.ackAll();
             }
             ImGui::SameLine();
-            ImGui::TextDisabled("totals auto-accumulate; slave counters auto-clear before saturation");
-
-            ImGui::SeparatorText("Per-slave");
-            if (snap and not snap->slaves.empty()
-                and ImGui::BeginTable("##diag", 3,
-                        ImGuiTableFlags_Borders | ImGuiTableFlags_RowBg | ImGuiTableFlags_SizingStretchProp))
-            {
-                ImGui::TableSetupColumn("Slave / AL state", ImGuiTableColumnFlags_WidthFixed, px(220.0f));
-                ImGui::TableSetupColumn("Ports  link / lost / rxerr");
-                ImGui::TableSetupColumn("AL status code", ImGuiTableColumnFlags_WidthFixed, px(230.0f));
-                ImGui::TableHeadersRow();
-                for (int i = 0; i < static_cast<int>(snap->slaves.size()); ++i)
-                {
-                    SlaveSnapshot const& s = snap->slaves[i];
-                    bool err = (s.al_status & AL_ERROR_BIT) != 0;
-
-                    ImGui::TableNextRow();
-                    ImGui::TableNextColumn();
-                    ImVec4 sc = esmColor(s.al_status);
-                    char const* suffix = "";
-                    if (err) { suffix = "+ERR"; }
-                    ImGui::TextColored(sc, "S%d  %s%s", slaveLabel(i), stateLabel(s.al_status), suffix);
-
-                    ImGui::TableNextColumn();
-                    for (int p = 0; p < 4; ++p)
-                    {
-                        char const* link = "down";
-                        ImVec4 lc = COLOR_RED;
-                        if (s.port_com[p]) { link = "up"; lc = COLOR_GREEN; }
-                        if (p > 0) { ImGui::SameLine(); }
-                        ImGui::TextColored(lc, "p%d:%s", p, link);
-                        ImGui::SameLine();
-                        // Totals since the last reset.
-                        ImVec4 tc = ImVec4(0.70f, 0.72f, 0.76f, 1.0f);
-                        if ((s.stats.lost_total[p] > 0) or (s.stats.rxerr_total[p] > 0)) { tc = COLOR_YELLOW; }
-                        ImGui::TextColored(tc, "lost %llu rx %llu",
-                                           static_cast<unsigned long long>(s.stats.lost_total[p]),
-                                           static_cast<unsigned long long>(s.stats.rxerr_total[p]));
-                    }
-                    if (s.stats.saturated)
-                    {
-                        ImGui::SameLine();
-                        ImGui::TextColored(COLOR_RED, "(saturated!)");
-                    }
-
-                    ImGui::TableNextColumn();
-                    if (err)
-                    {
-                        ImGui::TextColored(COLOR_RED, "0x%04X %s", s.stats.al_status_code,
-                                           ALStatus_to_string(s.stats.al_status_code));
-                    }
-                    else
-                    {
-                        ImGui::TextDisabled("\xe2\x80\x94");
-                    }
-                }
-                ImGui::EndTable();
-            }
-
-            ImGui::SeparatorText("Event log");
-            if (ImGui::SmallButton("Acknowledge all")) { event_log_.ackAll(); }
-            ImGui::SameLine();
-            if (ImGui::SmallButton("Clear log"))       { event_log_.clear(); }
-            ImGui::SameLine();
-            ImGui::TextDisabled("%zu entries", event_log_.entries().size());
-
-            ImGui::BeginChild("##log", ImVec2(0.0f, 0.0f), ImGuiChildFlags_Borders);
             auto const& entries = event_log_.entries();
-            for (auto it = entries.rbegin(); it != entries.rend(); ++it)   // newest first
-            {
-                ImVec4 c = ImVec4(0.70f, 0.72f, 0.76f, 1.0f);
-                if (it->severe) { c = COLOR_RED; }
-                ImGui::TextDisabled("%s", it->when.c_str());
-                ImGui::SameLine();
-                ImGui::TextColored(c, "%s", it->text.c_str());
-            }
+            char const* empty_reason = nullptr;
             if (entries.empty())
             {
-                ImGui::TextDisabled("no events yet");
+                empty_reason = "The log is empty";
+            }
+            if (smallButton("Copy", Look::plain, empty_reason, "Copy the whole log to the clipboard"))
+            {
+                std::string all;
+                for (auto const& e : entries)
+                {
+                    all += e.when + "  " + e.text + "\n";
+                }
+                ImGui::SetClipboardText(all.c_str());
+            }
+            ImGui::SameLine();
+            if (smallButton("Clear", Look::plain, empty_reason))
+            {
+                event_log_.clear();
+            }
+            ImGui::SameLine();
+            char count[32];
+            std::snprintf(count, sizeof(count), "%zu entries", entries.size());
+            ImGui::AlignTextToFramePadding();
+            muted(count);
+
+            ImGui::BeginChild("##log", ImVec2(0.0f, 0.0f), ImGuiChildFlags_Borders);
+            size_t const first_unread = entries.size() - event_log_.unacked();
+            int shown = 0;
+            for (size_t n = entries.size(); n > 0; --n)   // newest first
+            {
+                size_t const i = n - 1;
+                auto const& e = entries[i];
+                if (log_errors_only_ and not e.severe)
+                {
+                    continue;
+                }
+                ++shown;
+                ImGui::PushID(static_cast<int>(i));
+                if (i >= first_unread)
+                {
+                    ImVec2 const at = ImGui::GetCursorScreenPos();
+                    ImGui::GetWindowDrawList()->AddRectFilled(at, ImVec2(at.x + ImGui::GetContentRegionAvail().x, at.y + ImGui::GetTextLineHeight()),
+                                                              color::PANEL2);
+                }
+                muted(e.when.c_str());
+                ImGui::SameLine();
+                Tone tone = Tone::idle;
+                if (e.severe)
+                {
+                    tone = Tone::bad;
+                }
+                dot(tone);
+                ImGui::SameLine();
+                ImGui::TextUnformatted(e.text.c_str());
+                ImGui::PopID();
+            }
+            if (shown == 0)
+            {
+                if (log_errors_only_ and not entries.empty())
+                {
+                    note("No errors. Switch to All to see the other events.");
+                }
+                else
+                {
+                    note("No events yet.");
+                }
             }
             ImGui::EndChild();
         }
@@ -1656,6 +1988,8 @@ namespace kickcat::kickui
 
         BusSession session_;
         Page       page_ = Page::bus;
+        bool       expert_ = false;
+        bool       log_errors_only_ = false;
         std::unordered_map<int, std::vector<std::unique_ptr<Panel>>> device_panels_;
         int  iface_index_ = 0;
         bool dc_enable_   = false;  // DC sync is opt-in
