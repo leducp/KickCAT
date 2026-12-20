@@ -100,8 +100,8 @@ namespace kickcat::kickui
     {
         if (session.isOperatingAny())
         {
-            ImGui::TextDisabled("Bus is operating. Use \"Back to PRE-OP (all)\" above to change the "
-                                "mapped set, then re-configure and Apply mapping.");
+            ImGui::TextDisabled("The bus is cycling. Set the bus to PRE-OP to change the mapped set, "
+                                "then re-configure and set it to SAFE-OP or OP again.");
         }
 
         // Reflect the stored config in the fields the first time we see this drive
@@ -219,7 +219,7 @@ namespace kickcat::kickui
         if (device.isConfigured())
         {
             ImGui::SameLine();
-            ImGui::TextColored(COLOR_GREEN, "Included: Apply mapping to operate");
+            ImGui::TextColored(COLOR_GREEN, "In the mapping: set the bus to SAFE-OP or OP to operate it");
             ImGui::SameLine();
             ImGui::BeginDisabled(session.isOperatingAny());
             if (ImGui::Button("Remove")) { device.unconfigureSlave(); applied_ = false; }

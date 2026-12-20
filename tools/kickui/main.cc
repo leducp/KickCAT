@@ -130,6 +130,19 @@ namespace kickcat::kickui
             if (not session_.isConnected())
             {
                 bus_lost_ = false;  // reset across reconnects
+                resetBusState();
+            }
+            else
+            {
+                includeMappableOnce();
+                driveBusState();
+                // The loop can stop without the switch (bus loss, a slave sent to INIT): show where the bus fell.
+                bool const operating = session_.isOperatingAny();
+                if (was_operating_ and not operating and not bus_pending_)
+                {
+                    bus_state_ = State::PRE_OP;
+                }
+                was_operating_ = operating;
             }
 
             // Map discovered (scan-order) slaves back to editor S# so all views
@@ -244,20 +257,31 @@ namespace kickcat::kickui
                 ImGui::SameLine();
                 if (button("Disconnect"))
                 {
+                    resetBusState();
                     session_.disconnect();
                 }
                 ImGui::SameLine();
                 verticalSeparator();
                 ImGui::SameLine();
-                operationControls();
+                busStateSwitch();
             }
             std::array<Choice<bool>, 2> const modes{{
                 {false, "Beginner", "Essential controls only"},
-                {true,  "Expert",   "Show every detail: profile override, drive units, jitter injection"},
+                {true,  "Expert",   "Show every detail: mapping set, profile override, drive units, jitter injection"},
             }};
             ImGui::SameLine();
             float const modes_width = ImGui::CalcTextSize("Beginner").x + ImGui::CalcTextSize("Expert").x + px(4.0f * 9.0f + 4.0f);
-            alignRight(modes_width);
+            float const stop_width  = ImGui::CalcTextSize("Stop all drives").x + 2.0f * ImGui::GetStyle().FramePadding.x;
+            if (session_.isConnected())
+            {
+                alignRight(stop_width + ImGui::GetStyle().ItemSpacing.x + modes_width);
+                stopAllDrives();
+                ImGui::SameLine();
+            }
+            else
+            {
+                alignRight(modes_width);
+            }
             bool const was_expert = expert_;
             segmented<bool>("##mode", modes, expert_);
             setExpert(expert_, expert_ != was_expert);
@@ -334,58 +358,329 @@ namespace kickcat::kickui
             drawing->AddText(ImVec2(x, text_y), color::MUTED, state.c_str());
         }
 
-        // Bus-level operation: the PDO mapping is built ONCE (at PRE-OP) over every
-        // slave marked "Include in mapping", then the cyclic loop runs continuously.
-        // To change the mapped set, drop back to PRE-OP and re-apply.
-        void operationControls()
+        // ETG.1000-6 state meanings, as the switch and the ladder explain them.
+        static char const* stateTip(State state)
         {
-            if (session_.isOperatingAny())
+            switch (state)
             {
-                ImGui::AlignTextToFramePadding();
-                dot(Tone::ok);
-                ImGui::SameLine();
-                ImGui::TextUnformatted("Operating, mapping applied");
-                ImGui::SameLine();
-                if (button("Back to PRE-OP (all)", Look::plain, nullptr,
-                           "Stop the cyclic loop and return the whole bus to PRE-OP\n"
-                           "so the mapped set can be changed and re-applied."))
+                case State::INIT:        { return "INIT: no mailbox, no process data. Stops the cyclic loop."; }
+                case State::PRE_OP:      { return "PRE-OP: mailbox only (SDO, FoE). Stops the cyclic loop; the mapping can change."; }
+                case State::SAFE_OP:     { return "SAFE-OP: writes the PDO mapping of the mapped slaves and starts the cyclic loop.\nInputs are valid, outputs held safe."; }
+                case State::OPERATIONAL: { return "OP: outputs are applied. Goes through SAFE-OP first if needed."; }
+                default:                 { return ""; }
+            }
+        }
+
+        // One switch for the whole bus, following the EtherCAT state machine: the PDO mapping is
+        // written on the way from PRE-OP to SAFE-OP, and leaving SAFE-OP downwards stops the loop.
+        void busStateSwitch()
+        {
+            ImGui::AlignTextToFramePadding();
+            muted("Bus state");
+            ImGui::SameLine();
+            ImGui::PushID("bus_state");
+            for (auto const& btn : STATE_BUTTONS)
+            {
+                if (&btn != STATE_BUTTONS.data())
                 {
-                    session_.backToPreOp();
+                    ImGui::SameLine(0.0f, px(2.0f));
                 }
+                char const* reason = nullptr;
+                if (bus_pending_)
+                {
+                    reason = "The bus is changing state: wait until it finishes";
+                }
+                if (segment(btn.label, btn.state == bus_state_, stateTip(btn.state), reason))
+                {
+                    requestBusState(btn.state);
+                }
+            }
+            ImGui::PopID();
+            if (bus_pending_)
+            {
+                ImGui::SameLine();
+                ImGui::AlignTextToFramePadding();
+                muted("Changing...");
+            }
+        }
+
+        // Every operated DS402 drive, including one still in its enable sequence: the commanded
+        // enable is what would energize it. Never a generic include: a command on it would
+        // replace its runtime target state.
+        void disableAllDrives()
+        {
+            auto& devices = session_.devices();
+            for (int i = 0; i < static_cast<int>(devices.size()); ++i)
+            {
+                auto motor = session_.motor(i);
+                if (motor and devices[i].isMotor())
+                {
+                    motor->enable(false);
+                }
+            }
+        }
+
+        bool anyDriveEnabled()
+        {
+            auto snap = session_.snapshot();
+            if (not snap)
+            {
+                return false;
+            }
+            for (int i = 0; i < static_cast<int>(snap->slaves.size()); ++i)
+            {
+                if (session_.motor(i) and snap->slaves[i].fb.enabled)
+                {
+                    return true;
+                }
+            }
+            return false;
+        }
+
+        void stopAllDrives()
+        {
+            char const* reason = nullptr;
+            if (not session_.isOperatingAny())
+            {
+                reason = "The cyclic loop is not running: no drive can be enabled";
+            }
+            if (button("Stop all drives", Look::stop, reason, "Disable every operated drive at once"))
+            {
+                disableAllDrives();
+            }
+        }
+
+        void requestBusState(State target)
+        {
+            bus_state_        = target;
+            bus_pending_      = true;
+            bus_disable_sent_ = false;
+            bus_stop_sent_    = false;
+            bus_preop_sent_   = false;
+            bus_mapping_sent_ = false;
+            bus_final_sent_   = false;
+            bus_error_.clear();
+            bus_deadline_ = ImGui::GetTime() + BUS_STATE_TIMEOUT_S;
+        }
+
+        void resetBusState()
+        {
+            bus_state_     = State::PRE_OP;
+            bus_pending_   = false;
+            auto_included_ = false;
+            was_operating_ = false;
+            bus_error_.clear();
+        }
+
+        State slaveState(int index)
+        {
+            return static_cast<State>(session_.slaveAlStatus(index) & AL_STATE_MASK);
+        }
+
+        // The slaves the requested state applies to: all of them below SAFE-OP, the mapped
+        // ones above (the others stay in PRE-OP, outside the cyclic loop).
+        bool isTargeted(Device const& device) const
+        {
+            if ((bus_state_ == State::INIT) or (bus_state_ == State::PRE_OP))
+            {
+                return true;
+            }
+            return device.isConfigured();
+        }
+
+        // Ends the change once every targeted slave reports the state, or names the ones
+        // that went to error or stayed behind.
+        void verifyBusState()
+        {
+            auto& devices = session_.devices();
+            std::string behind;
+            for (int i = 0; i < static_cast<int>(devices.size()); ++i)
+            {
+                if (not isTargeted(devices[i]))
+                {
+                    continue;
+                }
+                uint8_t const al = session_.slaveAlStatus(i);
+                if (al & AL_ERROR_BIT)
+                {
+                    bus_pending_ = false;
+                    bus_error_ = "S" + std::to_string(slaveLabel(i)) + " reports an error in " + stateLabel(al)
+                               + ": the bus stopped short of " + toShortString(bus_state_) + ". See its Device page.";
+                    return;
+                }
+                if (slaveState(i) != bus_state_)
+                {
+                    if (not behind.empty())
+                    {
+                        behind += ", ";
+                    }
+                    behind += "S" + std::to_string(slaveLabel(i)) + " in " + stateLabel(al);
+                }
+            }
+            if (behind.empty())
+            {
+                bus_pending_ = false;
+                return;
+            }
+            if (ImGui::GetTime() > bus_deadline_)
+            {
+                bus_pending_ = false;
+                bus_error_ = std::string("The bus did not reach ") + toShortString(bus_state_) + ": " + behind + ".";
+            }
+        }
+
+        // Advances a requested bus state one step per frame: every step waits for the session
+        // to settle (drives disabled, loop stopped, slaves in PRE-OP, loop running) first.
+        void driveBusState()
+        {
+            if (not bus_pending_)
+            {
+                return;
+            }
+            if (bus_final_sent_)
+            {
+                verifyBusState();
+                return;
+            }
+            if (ImGui::GetTime() > bus_deadline_)
+            {
+                bus_pending_ = false;
+                bus_error_ = std::string("The bus did not reach ") + toShortString(bus_state_)
+                           + " in time. Check each slave's state and the Log.";
+                return;
+            }
+            auto& devices = session_.devices();
+            int const count = static_cast<int>(devices.size());
+
+            // Below OP no drive may stay energized: disable them all and wait until none reports
+            // enabled, before any PDO is held safe or torn down underneath a moving motor.
+            if ((bus_state_ != State::OPERATIONAL) and session_.isOperatingAny())
+            {
+                if (not bus_disable_sent_)
+                {
+                    disableAllDrives();
+                    bus_disable_sent_ = true;
+                }
+                if (anyDriveEnabled())
+                {
+                    return;
+                }
+            }
+
+            if ((bus_state_ == State::INIT) or (bus_state_ == State::PRE_OP))
+            {
+                if (session_.isOperatingAny())
+                {
+                    if (not bus_stop_sent_)
+                    {
+                        session_.backToPreOp();
+                        bus_stop_sent_ = true;
+                    }
+                    return;
+                }
+                for (int i = 0; i < count; ++i)
+                {
+                    if (slaveState(i) != bus_state_)
+                    {
+                        session_.requestSlaveState(i, static_cast<uint8_t>(bus_state_));
+                    }
+                }
+                bus_final_sent_ = true;
                 return;
             }
 
-            // Map every mappable slave (DS402 drives get their motor config,
-            // generic slaves a plain include), map, and run -- in one click.
-            if (button("All slaves to OP", Look::go, nullptr,
-                       "Include every mappable slave, map them, and drive the\n"
-                       "whole bus to OPERATIONAL in one step.\n"
-                       "Generic slaves reach OP; DS402 drives stop at SAFE-OP."))
+            if (session_.isStoppingOperation())
             {
-                for (auto& d : session_.devices())
+                return;   // a request now would reach the idle loop: wait for the stop to finish
+            }
+            if (not session_.isOperatingAny())
+            {
+                if (bus_mapping_sent_)
                 {
-                    if (d.isConfigured() or not (d.has_coe or d.sii_pdo))
+                    return;
+                }
+                bool below_preop = false;
+                for (int i = 0; i < count; ++i)
+                {
+                    State const st = slaveState(i);
+                    if ((st != State::PRE_OP) and (st != State::SAFE_OP) and (st != State::OPERATIONAL))
                     {
-                        continue;
-                    }
-                    if (d.isMotor())
-                    {
-                        d.configureSlave(defaultMotorConfig());
-                    }
-                    else
-                    {
-                        d.includeSlave();
+                        below_preop = true;
+                        if (not bus_preop_sent_)
+                        {
+                            session_.requestSlaveState(i, static_cast<uint8_t>(State::PRE_OP));
+                        }
                     }
                 }
-                session_.applyMapping();
+                if (below_preop)
+                {
+                    bus_preop_sent_ = true;
+                    return;
+                }
+                int mapped = 0;
+                for (auto const& d : devices)
+                {
+                    if (d.isConfigured())
+                    {
+                        mapped += 1;
+                    }
+                }
+                if (mapped == 0)
+                {
+                    bus_pending_ = false;
+                    bus_error_ = "Nothing to map: no slave is in the mapping. Tick slaves in Expert mode, "
+                                 "or include one from its Device page.";
+                    return;
+                }
+                session_.applyMapping(bus_state_);   // the loop brings each mapped slave there itself
+                bus_mapping_sent_ = true;
+                return;
             }
-            ImGui::SameLine();
-            if (button("Apply mapping", Look::plain, nullptr,
-                       "Map only the slaves you ticked and start the cyclic loop.\n"
-                       "Generic slaves go to OP; DS402 drives stop at SAFE-OP."))
+
+            if (not bus_mapping_sent_)
             {
-                session_.applyMapping();
+                // The loop already runs. No filter on the observed state: the snapshot can lag,
+                // and the loop treats a request for the current state as nothing to do.
+                for (int i = 0; i < count; ++i)
+                {
+                    if (devices[i].isConfigured())
+                    {
+                        session_.requestSlaveState(i, static_cast<uint8_t>(bus_state_));
+                    }
+                }
             }
+            bus_final_sent_ = true;
+        }
+
+        // Beginner maps every slave that has process data: include each once per connection.
+        // Expert unticks some; the Device page includes with a custom PDO config.
+        void includeMappableOnce()
+        {
+            if (auto_included_ or session_.isOperatingAny())
+            {
+                return;
+            }
+            auto& devices = session_.devices();
+            if (devices.empty())
+            {
+                return;
+            }
+            for (auto& d : devices)
+            {
+                if (d.isConfigured() or not (d.has_coe or d.sii_pdo))
+                {
+                    continue;
+                }
+                if (d.isMotor())
+                {
+                    d.configureSlave(defaultMotorConfig());
+                }
+                else
+                {
+                    d.includeSlave();
+                }
+            }
+            auto_included_ = true;
         }
 
         void body()
@@ -497,17 +792,51 @@ namespace kickcat::kickui
             if (smallButton("Rescan", Look::plain, rescan_reason, "Detect the slaves again on this interface"))
             {
                 device_panels_.clear();
+                resetBusState();
                 session_.rescan();
             }
             if (session_.isConnected())
             {
+                float const footer = 3.0f * ImGui::GetTextLineHeightWithSpacing() + px(8.0f);
+                ImGui::BeginChild("##slave_list", ImVec2(0.0f, -footer));
                 renderSlaveList();
+                ImGui::EndChild();
+                mappingSummary();
             }
             else
             {
                 note("No bus yet. Pick an interface and connect.");
             }
             ImGui::EndChild();
+        }
+
+        void mappingSummary()
+        {
+            int mappable = 0;
+            int mapped = 0;
+            for (auto const& d : session_.devices())
+            {
+                if (d.has_coe or d.sii_pdo)
+                {
+                    mappable += 1;
+                    if (d.isConfigured())
+                    {
+                        mapped += 1;
+                    }
+                }
+            }
+            ImGui::Separator();
+            ImGui::Text("%d of %d slaves with process data mapped", mapped, mappable);
+            char const* hint = "Written on PRE-OP to SAFE-OP. Choose which in Expert mode.";
+            if (expert())
+            {
+                hint = "Tick a slave to map it. The set is written on PRE-OP to SAFE-OP.";
+            }
+            if (session_.isOperatingAny())
+            {
+                hint = "Fixed while the bus cycles. Set the bus to PRE-OP to change it.";
+            }
+            note(hint);
         }
 
         void centre()
@@ -517,6 +846,16 @@ namespace kickcat::kickui
             if (not session_.isConnected())
             {
                 device_panels_.clear();
+            }
+            if (not bus_error_.empty())
+            {
+                beginBox(Tone::bad);
+                ImGui::TextUnformatted(bus_error_.c_str());
+                if (smallButton("Dismiss"))
+                {
+                    bus_error_.clear();
+                }
+                endBox();
             }
             if (showingConnect())
             {
@@ -1075,14 +1414,24 @@ namespace kickcat::kickui
 
             // Fixed columns keep the state pills aligned across rows. The leading
             // checkbox is "include in the PDO mapping" (disabled once the loop is running).
-            bool operating = session_.isOperatingAny();
-            if (not ImGui::BeginTable("##slaves", 3, ImGuiTableFlags_SizingFixedFit))
+            bool const operating = session_.isOperatingAny();
+            bool const show_map  = expert();
+            int columns = 2;
+            if (show_map)
+            {
+                columns = 3;
+            }
+            if (not ImGui::BeginTable("##slaves", columns, ImGuiTableFlags_SizingFixedFit))
             {
                 return;
             }
-            ImGui::TableSetupColumn("##map",   ImGuiTableColumnFlags_WidthFixed, px(22.0f));
+            if (show_map)
+            {
+                ImGui::TableSetupColumn("##map", ImGuiTableColumnFlags_WidthFixed, px(22.0f));
+            }
             ImGui::TableSetupColumn("##name",  ImGuiTableColumnFlags_WidthStretch);
             ImGui::TableSetupColumn("##state", ImGuiTableColumnFlags_WidthFixed, px(84.0f));
+            int column = 0;
 
             float const line   = ImGui::GetTextLineHeight();
             float const height = 2.0f * line + px(6.0f);
@@ -1092,23 +1441,37 @@ namespace kickcat::kickui
                 ImGui::TableNextRow(ImGuiTableRowFlags_None, height);
                 ImGui::PushID(i);
 
-                ImGui::TableSetColumnIndex(0);
-                if (slave.has_coe or slave.sii_pdo)
+                column = 0;
+                if (show_map)
                 {
-                    ImGui::SetCursorPosY(ImGui::GetCursorPosY() + (height - ImGui::GetFrameHeight()) / 2.0f);
-                    bool mapped = slave.isConfigured();
-                    ImGui::BeginDisabled(operating);
-                    if (ImGui::Checkbox("##map", &mapped))
+                    ImGui::TableSetColumnIndex(column);
+                    column += 1;
+                    if (slave.has_coe or slave.sii_pdo)
                     {
-                        if (not mapped)              { slave.unconfigureSlave(); }
-                        else if (slave.isMotor())    { slave.configureSlave(defaultMotorConfig()); }
-                        else                         { slave.includeSlave(); }
+                        ImGui::SetCursorPosY(ImGui::GetCursorPosY() + (height - ImGui::GetFrameHeight()) / 2.0f);
+                        bool mapped = slave.isConfigured();
+                        char const* reason = nullptr;
+                        if (operating or bus_pending_)
+                        {
+                            reason = "The mapping is fixed while the bus cycles or changes state. Set the bus to PRE-OP to change it.";
+                        }
+                        beginGreyed(reason);
+                        if (ImGui::Checkbox("##map", &mapped))
+                        {
+                            if (not mapped)              { slave.unconfigureSlave(); }
+                            else if (slave.isMotor())    { slave.configureSlave(defaultMotorConfig()); }
+                            else                         { slave.includeSlave(); }
+                        }
+                        endGreyed(reason);
+                        if (reason == nullptr)
+                        {
+                            ImGui::SetItemTooltip("In the mapping: its PDOs are written on PRE-OP to SAFE-OP");
+                        }
                     }
-                    ImGui::EndDisabled();
-                    ImGui::SetItemTooltip("Include in the PDO mapping");
                 }
 
-                ImGui::TableSetColumnIndex(1);
+                ImGui::TableSetColumnIndex(column);
+                column += 1;
                 ImVec2 const at = ImGui::GetCursorScreenPos();
                 if (ImGui::Selectable("##row", i == session_.selected(), ImGuiSelectableFlags_None, ImVec2(0.0f, height - px(2.0f))))
                 {
@@ -1170,7 +1533,7 @@ namespace kickcat::kickui
                 drawing->AddText(nullptr, 0.0f, ImVec2(text_x, top), color::INK, label, nullptr, 0.0f, &clip);
                 drawing->AddText(nullptr, 0.0f, ImVec2(text_x, top + line), color::MUTED, kind.c_str(), nullptr, 0.0f, &clip);
 
-                ImGui::TableSetColumnIndex(2);
+                ImGui::TableSetColumnIndex(column);
                 ImGui::SetCursorPosY(ImGui::GetCursorPosY() + (height - line - px(2.0f)) / 2.0f);
                 uint8_t al = session_.slaveAlStatus(i);
                 pill(stateLabel(al), esmTone(al, bus_lost_));
@@ -1723,6 +2086,19 @@ namespace kickcat::kickui
                         {
                             slave->forceProfile(profiles[current_profile - 1].profile);
                         }
+                        // An included slave carries the config of its old profile: include it again.
+                        if (slave->isConfigured() and not session_.isOperatingAny())
+                        {
+                            slave->unconfigureSlave();
+                            if (slave->isMotor())
+                            {
+                                slave->configureSlave(defaultMotorConfig());
+                            }
+                            else
+                            {
+                                slave->includeSlave();
+                            }
+                        }
                     }
                     ImGui::SameLine();
                     char detected_text[96];
@@ -1989,6 +2365,19 @@ namespace kickcat::kickui
         BusSession session_;
         Page       page_ = Page::bus;
         bool       expert_ = false;
+
+        static constexpr double BUS_STATE_TIMEOUT_S = 15.0;
+        State       bus_state_        = State::PRE_OP;  // last state asked for the whole bus
+        bool        bus_pending_      = false;
+        bool        bus_disable_sent_ = false;
+        bool        bus_final_sent_   = false;
+        bool        bus_stop_sent_    = false;
+        bool        bus_preop_sent_   = false;
+        bool        bus_mapping_sent_ = false;
+        double      bus_deadline_     = 0.0;
+        std::string bus_error_;
+        bool        auto_included_    = false;
+        bool        was_operating_    = false;
         bool       log_errors_only_ = false;
         std::unordered_map<int, std::vector<std::unique_ptr<Panel>>> device_panels_;
         int  iface_index_ = 0;

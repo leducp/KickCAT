@@ -953,7 +953,7 @@ namespace kickcat::kickui
         }
     }
 
-    void BusSession::applyMapping()
+    void BusSession::applyMapping(State target)
     {
         // PRE-OP -> map every configured slave ONCE and run the cyclic phase
         // continuously. Per-slave state changes after this never rebuild.
@@ -968,7 +968,17 @@ namespace kickcat::kickui
         }
         if (any)
         {
+            // A Motor command replaces the whole runtime command: the UI mirror must carry the
+            // same target, or the next Enable would pull the slave back to the old one.
+            {
+                LockGuard lock(controls_mtx_);
+                for (auto& c : controls_)
+                {
+                    c->cmd_.target_state = static_cast<int>(target);
+                }
+            }
             // Ask the bus thread to leave the idle phase and enter rtLoop().
+            operate_target_    = static_cast<int>(target);
             operate_requested_ = true;
             LockGuard lock(sdo_mtx_);
             sdo_cv_.signal();
@@ -1176,10 +1186,9 @@ namespace kickcat::kickui
                 // defaults); live UI changes then arrive via the command queue.
                 r.cmd.mode         = static_cast<int>(r.config.mode);
                 r.cmd.source       = static_cast<int>(SetpointSource::Manual);
-                // A DS402 drive stops at SAFE-OP for its enable sequencer; a generic
-                // slave has none, so drive it straight to OP. Per-slave buttons override.
-                if (r.is_drive) { r.cmd.target_state = static_cast<int>(State::SAFE_OP);     }
-                else            { r.cmd.target_state = static_cast<int>(State::OPERATIONAL); }
+                // Every configured slave starts toward the state the bus was asked for (a drive
+                // still needs an explicit Enable to move); per-slave buttons override later.
+                r.cmd.target_state = operate_target_;
                 if (r.is_drive)
                 {
                     r.drive = std::make_unique<Drive>(*bus, slave);
