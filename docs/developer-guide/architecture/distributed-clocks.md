@@ -9,6 +9,7 @@
 > - why the master adjusts its own cycle
 > - how a software PLL adjusts the master's timing
 > - how to check synchronization
+> - how DC survives a cable break on a redundancy ring
 
 Master DC support is experimental. The maintainers have tested it in the emulator
 and on hardware. It still needs longer tests on physical buses. See the [feature
@@ -96,9 +97,9 @@ reference writes its current time into the datagram. Every following slave recei
 that time and adjusts its local clock. This exchange synchronizes the slaves
 independently of the master's clock.
 
-The master fills the datagram with its own time before sending it. If a break in the
-ring prevents a slave from receiving the reference time, it receives the master's
-time instead of zero.
+The master fills the datagram before sending it, with the reference time of the
+previous cycle carried forward by its own clock. A slave that the reference never
+passes (a broken ring, see below) writes that relayed time instead of zero.
 
 ## Keeping the master in step
 
@@ -158,6 +159,90 @@ the host and reference clocks in ppm.
 The gains and limits are in `SoftPll::Config`. The defaults are the values
 validated on hardware.
 
+## On a redundancy ring
+
+A ring has two ends on the master, one per network port. Each cyclic frame leaves on
+both ports. On a closed ring, the frame from the nominal port processes every slave;
+the copy from the redundancy port only passes through. When a cable breaks, each copy
+processes the slaves on its own side of the cut.
+
+The delays measured on a line do not hold on a ring: the frame never comes back
+through the port wired to the redundancy side, so the port times do not describe round
+trips. And after a break, the slaves on the redundancy side receive the frame from the
+other end, with other delays.
+
+### At enableDC: measure the ring opened at each end
+
+On a closed ring, `enableDC()` opens the ring for the measurement. It closes one port
+with the loop settings of the ESC DL control register, with the temporary setting so
+that the ESC reopens it by itself if the master stops. Each measurement sees a plain
+line.
+
+1. **From the redundancy port.** The port facing the nominal port is closed. The
+   delays measured here are the ones the slaves take when the ring breaks.
+2. **From the nominal port.** The port facing the redundancy port is closed. These
+   delays are written to the slaves.
+
+The port is reopened on every path, also after an error. A measurement that cannot
+reopen it records the port, and the next `enableDC()` reopens it first.
+
+### On a break: precomputed delays, then a measurement
+
+The FRMW drift datagram tells where the ring broke, at no extra cost: each copy's
+working counter counts the DC slaves it passed. `RingCutLocator`, built at
+`enableDC()`, turns the two counts into the cut.
+
+```mermaid
+sequenceDiagram
+    participant Bus
+    participant Head as Nominal side
+    participant Tail as Redundancy side
+    Note over Bus: cycle 1: the FRMW counts show the split
+    Bus->>Tail: cycle 2: precomputed delays
+    Bus->>Head: latch mode, latch, DL status and receive times (one frame per cycle)
+    Bus->>Tail: same through the redundancy port
+    Bus->>Bus: bus tree and frame walk of the broken ring
+    Bus->>Tail: measured delays where they differ
+```
+
+- **Fast path.** When the counts locate the cut, the master writes the delays
+  precomputed from the two measurements of `enableDC()` on the next cycle.
+- **Measurement.** The master then measures the broken ring in the cyclic frames:
+  receive time latch mode per side, a write to the receive time register in the cyclic
+  frame (as ETG.1500 does for continuous propagation delay measurement), and a read of
+  each slave. The delays it finds replace the precomputed ones where they differ.
+- **Heal.** When the ring closes again, the master writes the delays of the closed ring
+  back.
+
+On the emulator, a 5-slave ring has its precomputed delays on cycle 2 and its
+measurement done on cycle 6; a 50-slave ring on cycles 3 and 14.
+
+Break handling adds at most one frame of datagrams per cycle, after the drift datagram,
+and only on the cycles that follow a break, a move of the break or a heal. A delay
+write is repeated until the slave acknowledges it, at a low rate after eight attempts.
+
+### Slaves fed by the redundancy port
+
+After a break, the reference clock is on one side only. The slaves on the other side
+receive the relayed time in the FRMW prefill. Their delay counts from the reference
+passage of the other copy: both copies leave the master together. A slave may then
+pass the frame before the reference does. Its delay would be negative, so the master
+takes the relayed time earlier by the same amount, once the delays that go with it
+are acknowledged.
+
+### Limits
+
+| Limit | Effect |
+|---|---|
+| Send skew between the two network ports | The redundancy side lags by the time between the two sends. The master cannot measure it without hardware timestamps. |
+| A cut moving across a slave without DC | The FRMW counts do not change: the move is not seen. A broadcast read per cycle or a periodic measurement would see it. |
+| Latch in the cyclic frame | The ESC datasheet (sec. I 9.1.2) asks some ESCs for an empty ring when latching. Not verified on real ESCs. |
+| ET1200 latch mode | One mode for every slave of a measurement: an ET1200 entered through port 1-3 latches the wrong frame. Not verified: no ET1200 at hand. |
+| Allocations | The measurement cycle allocates in the bus tree search and the frame walk (about 1500 allocations, 240 µs on a 120-slave emulated ring). |
+| FRMW payload above 8 bytes | Its answer is taken from the copy sent on the nominal port. |
+| Ring open at `enableDC()` | The closed ring is never measured: after a heal the delays stay those of the open ring until the next `enableDC()`. |
+| Rings above about 127 slaves | `enableDC()` fails (the receive time reads exceed the datagrams in flight). |
+
 ## Putting it together
 
 Use the following call order.
@@ -199,6 +284,7 @@ for a lost frame and a drift alike. It is deprecated.
 | How does the master stay in step? | `Bus::sync()` feeds the reference time to the `Timer`'s soft PLL. |
 | What happens when a drift frame is lost? | The timer repeats its last correction. |
 | How do I know the bus is synchronized? | `sendDCSyncCheck()` then `processDCSyncCheck()` for the slaves, `Timer::locked()` for the master. |
+| What happens when a redundancy ring breaks? | Precomputed delays on the next cycle, then a measurement of the broken ring. |
 
 ## In the code
 

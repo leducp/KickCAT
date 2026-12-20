@@ -237,12 +237,63 @@ namespace
     };
 
 
+    // Decorator over a socket: answers the receive time reads (FPRD 0x0900) of one station with a working counter of
+    // 0, as a 2-port ESC without DC does (ESC datasheet sec. I 9.1.2), and counts them.
+    class NoReceiveTimesSocket final : public AbstractSocket
+    {
+    public:
+        NoReceiveTimesSocket(std::shared_ptr<AbstractSocket> inner, uint16_t station)
+            : inner_(std::move(inner))
+            , station_(station)
+        {
+        }
+
+        void open(std::string const& iface) override { inner_->open(iface); }
+        void setTimeout(nanoseconds timeout) override { inner_->setTimeout(timeout); }
+        void close() noexcept override { inner_->close(); }
+        int32_t write(void const* data, int32_t size) override { return inner_->write(data, size); }
+
+        int32_t read(void* data, int32_t size) override
+        {
+            int32_t const received = inner_->read(data, size);
+            uint8_t* cursor = static_cast<uint8_t*>(data) + sizeof(EthernetHeader) + sizeof(EthercatHeader);
+            uint8_t const* end = static_cast<uint8_t*>(data) + received;
+            while ((received > 0) and ((cursor + sizeof(DatagramHeader)) <= end))
+            {
+                DatagramHeader header;
+                std::memcpy(&header, cursor, sizeof(header));
+                uint8_t* payload = cursor + sizeof(DatagramHeader);
+                uint16_t const position = static_cast<uint16_t>(header.address & 0xFFFF);
+                uint16_t const offset = static_cast<uint16_t>(header.address >> 16);
+                if ((header.command == Command::FPRD) and (position == station_) and (offset == reg::DC_RECEIVED_TIME))
+                {
+                    std::memset(payload, 0, header.len + sizeof(uint16_t));
+                    ++reads;
+                }
+                if (not header.multiple)
+                {
+                    break;
+                }
+                cursor = payload + header.len + sizeof(uint16_t);
+            }
+            return received;
+        }
+
+        int reads{0};
+
+    private:
+        std::shared_ptr<AbstractSocket> inner_;
+        uint16_t station_;
+    };
+
+
     // Bus exposing what the cyclic FRMW captured.
     class ProbeBus final : public Bus
     {
     public:
         using Bus::Bus;
         bool referenceCaptured() const { return last_ref_time_valid_; }
+        nanoseconds prefillShift() const { return dc_prefill_shift_; }
         uint64_t relayedReference() const { return relay_ref_time_; }
     };
 
@@ -1900,6 +1951,34 @@ TEST_F(DcRingTest, enable_dc_reopens_a_port_left_closed_by_an_aborted_measuremen
 }
 
 
+TEST_F(DcRingTest, isolated_slave_is_skipped_and_the_break_handled_once)
+{
+    createRing(5);
+    auto nominal = std::make_shared<CountingSocket>(socket_nominal_);
+    relink(nominal, socket_redundancy_);
+    bus_->init();
+    bus_->enableDC(1ms, 0ns, 0ns);
+    std::vector<int64_t> const nominal_delays = delayRegisters();
+
+    // Node 2 powered off: both its links are gone, it answers no one. The copies count 4 slaves out of 5: no cut
+    // fits, the delays come from the measurement of the broken ring, then the bus is left alone.
+    net_->setLinkState(1, 2, false);
+    net_->setLinkState(2, 3, false);
+    runCycles(20);
+    nominal->sent.clear();
+    runCycles(100);
+    EXPECT_EQ(0, nominal->count(Command::FPRD, reg::ESC_DL_STATUS));
+    EXPECT_EQ(0, nominal->count(Command::FPRD, reg::DC_RECEIVED_TIME));
+    EXPECT_EQ(0, nominal->count(Command::FPWR, reg::DC_SYSTEM_TIME_DELAY));
+    expectDelaysMatchRing({3, 4}, 0, {2});
+
+    net_->setLinkState(1, 2, true);
+    net_->setLinkState(2, 3, true);
+    runCycles(3);
+    EXPECT_EQ(nominal_delays, delayRegisters());
+}
+
+
 TEST_F(DcRingTest, lost_delay_writes_are_retried_until_acknowledged)
 {
     createRing(5);
@@ -1930,6 +2009,41 @@ TEST_F(DcRingTest, lost_delay_writes_are_retried_until_acknowledged)
 }
 
 
+TEST_F(DcRingTest, break_handling_spreads_its_datagrams_over_cycles)
+{
+    createRing(60, 100ns);
+    auto nominal = std::make_shared<CountingSocket>(socket_nominal_);
+    relink(nominal, socket_redundancy_);
+    bus_->init();
+    bus_->enableDC(1ms, 0ns, 0ns);
+    runCycles(2);
+
+    // Ring datagrams of a cycle beside its FRMW: bounded, whatever the number of slaves.
+    net_->setLinkState(29, 30, false);
+    int most = 0;
+    for (int cycle = 0; cycle < 30; ++cycle)
+    {
+        nominal->sent.clear();
+        runCycles(1);
+        int const ring = nominal->count(Command::FPRD, reg::ESC_DL_STATUS)
+                       + nominal->count(Command::FPRD, reg::DC_RECEIVED_TIME)
+                       + nominal->count(Command::BWR, reg::DC_RECEIVED_TIME)
+                       + nominal->count(Command::BWR, reg::DC_RECEIVE_TIME_LATCH_MODE)
+                       + nominal->count(Command::FPWR, reg::DC_RECEIVE_TIME_LATCH_MODE)
+                       + nominal->count(Command::FPWR, reg::DC_SYSTEM_TIME_DELAY)
+                       + nominal->count(Command::FPWR, reg::DC_SPEED_CNT_START);
+        most = std::max(most, ring);
+    }
+    EXPECT_LE(most, MAX_ETHERCAT_DATAGRAMS);   // one frame at most
+    std::vector<size_t> tail;
+    for (size_t node = 30; node < 60; ++node)
+    {
+        tail.push_back(node);
+    }
+    expectDelaysMatchRing(tail);
+}
+
+
 TEST_F(DcRingTest, delay_rewrites_reset_the_time_loop_filters)
 {
     createRing(5);
@@ -1946,6 +2060,28 @@ TEST_F(DcRingTest, delay_rewrites_reset_the_time_loop_filters)
     EXPECT_GE(redundancy->count(Command::FPWR, reg::DC_SYSTEM_TIME_DELAY), 1);
     int const length = redundancy->longest[std::make_pair(Command::FPWR, reg::DC_SYSTEM_TIME_DELAY)];
     EXPECT_EQ(reg::DC_SPEED_CNT_START + 2 - reg::DC_SYSTEM_TIME_DELAY, length);
+}
+
+
+TEST_F(DcRingTest, reference_on_the_redundancy_side_of_the_break)
+{
+    createRing(5);
+    disableDC(0);                       // reference clock on node 1
+    slaves_[0]->setForwardingDelay(0ns);
+    bus_->init();
+    bus_->enableDC(1ms, 0ns, 0ns);
+
+    // The head has no receive times to time the loop through a closed port 0: the precomputed delays are one
+    // forwarding delay off (the emulator places that loop one forwarding delay late); the measurement of the broken
+    // ring corrects them.
+    net_->setLinkState(0, 1, false);
+    runCycles(3);
+    expectDelaysMatchRing({1, 2, 3, 4}, 1, {0}, 300);
+    runCycles(10);
+    expectDelaysMatchRing({1, 2, 3, 4}, 1, {0});
+    slaves_[1]->setClockDrift(50.0);
+    runCycles(400);
+    EXPECT_LT(worstClockError(0ns, {}, 1, {0}), 1000);
 }
 
 
@@ -1970,6 +2106,36 @@ TEST_F(DcRingTest, master_cable_cuts)
     runCycles(3);
     EXPECT_EQ(nominal_delays, delayRegisters());
     expectDelaysMatchRing({});
+}
+
+
+TEST_F(DcRingTest, tail_delays_stay_positive)
+{
+    // J.p3 -> L (a branch ahead of the ring), J.p1 -> R -> C -> D, the ring closing on D.p1. J and L without DC: the
+    // reference clock is R, behind the round trip through L.
+    createRing(5);
+    disableDC(0);
+    disableDC(1);
+    net_->connect(0, 3, 1, 0);
+    net_->connect(0, 1, 2, 0);
+    net_->connect(2, 1, 3, 0);
+    net_->connect(3, 1, 4, 0);
+    net_->setInjection(0, 0);
+    net_->setSendLatency(false, 1ms);   // both copies on the wire together (the redundancy one is routed 1 ms later)
+    bus_->init();
+    bus_->enableDC(1ms, 0ns, 0ns);
+
+    // D, fed by the redundancy port, sees the frame before the reference sees the nominal copy: a negative delay,
+    // which ESC datasheet sec. II 2.15.2.3 gives no meaning to. The relayed time is taken earlier instead, by the
+    // amount that brings the smallest delay of the redundancy side to zero.
+    // With its port 0 closed J keeps two open ports and no receive times: the measurement from the redundancy port
+    // misses the ring path and nothing is precomputed; the measurement of the broken ring gives the delays.
+    net_->setLinkState(3, 4, false);
+    runCycles(10);
+    expectDelaysMatchRing({4}, 2, {0, 1, 4});
+    EXPECT_EQ(0, delayRegister(4));
+    runCycles(400);
+    EXPECT_LT(worstClockError(0ns, {}, 2, {0, 1}), 1000);
 }
 
 
@@ -2105,6 +2271,26 @@ TEST_F(DcRingTest, frmw_answer_without_the_reference_is_no_reference_reading)
 }
 
 
+TEST_F(DcRingTest, lost_dl_status_answer_is_read_again)
+{
+    createRing(5);
+    auto redundancy = std::make_shared<DropFilterSocket>(socket_redundancy_);
+    relink(socket_nominal_, redundancy);
+    bus_->init();
+    bus_->enableDC(1ms, 0ns, 0ns);
+
+    // The DL status reads reach the tail through the redundancy copy: losing it leaves only the nominal copy, which
+    // missed the tail slaves rather than found them cut off.
+    redundancy->target_command = Command::FPRD;
+    redundancy->target_offset = reg::ESC_DL_STATUS;
+    redundancy->drop_remaining = 1;
+    net_->setLinkState(1, 2, false);
+    runCycles(10);
+    EXPECT_EQ(0, redundancy->drop_remaining);
+    expectDelaysMatchRing({2, 3, 4});
+}
+
+
 TEST_F(DcRingTest, unacknowledged_break_delay_is_restored_on_heal)
 {
     createRing(5);
@@ -2192,6 +2378,38 @@ TEST_F(DcRingTest, break_moving_without_closing_the_ring_is_located_again)
 }
 
 
+TEST_F(DcRingTest, break_timeline)
+{
+    for (size_t n : {5, 50})
+    {
+        createRing(n, 100ns);
+        auto nominal = std::make_shared<CountingSocket>(socket_nominal_);
+        relink(nominal, socket_redundancy_);
+        bus_->init();
+        bus_->enableDC(1ms, 0ns, 0ns);
+        runCycles(2);
+
+        // Cycle 1 brings the working counters of the broken ring back, cycles 2 and 3 write the precomputed delays
+        // (one frame of break handling per cycle: 15 slaves).
+        std::vector<size_t> tail;
+        for (size_t node = n / 2; node < n; ++node)
+        {
+            tail.push_back(node);
+        }
+        net_->setLinkState(n / 2 - 1, n / 2, false);
+        runCycles(3);
+        expectDelaysMatchRing(tail);
+
+        // Then the broken ring is measured; it agrees here, and the bus is left alone once done.
+        runCycles(20);
+        nominal->sent.clear();
+        runCycles(10);
+        EXPECT_TRUE(nominal->sent.size() <= 1) << "n " << n;    // the FRMW only
+        expectDelaysMatchRing(tail);
+    }
+}
+
+
 TEST_F(DcRingTest, lost_frmw_copy_on_a_broken_ring_changes_nothing)
 {
     createRing(5);
@@ -2258,6 +2476,65 @@ TEST_F(DcRingTest, enable_dc_survives_a_port_left_closed_on_a_slave_now_gone)
     bus_->init();
     ASSERT_EQ(4u, bus_->slaves().size());
     EXPECT_NO_THROW(bus_->enableDC(1ms, 0ns, 0ns));
+}
+
+
+TEST_F(DcRingTest, relayed_time_moves_once_the_delays_are_acknowledged)
+{
+    // Same bus as tail_delays_stay_positive: D's delay is raised by 600 ns, the relayed time taken 600 ns earlier.
+    createRing(5);
+    disableDC(0);
+    disableDC(1);
+    net_->connect(0, 3, 1, 0);
+    net_->connect(0, 1, 2, 0);
+    net_->connect(2, 1, 3, 0);
+    net_->connect(3, 1, 4, 0);
+    net_->setInjection(0, 0);
+    auto redundancy = std::make_shared<ReplyDropSocket>(socket_redundancy_);
+    link_ = std::make_shared<Link>(socket_nominal_, redundancy, [](){});
+    auto probe = std::make_unique<ProbeBus>(link_);
+    ProbeBus& bus = *probe;
+    bus_ = std::move(probe);
+    bus_->configureWaitLatency(0ns, 0ns);
+    bus_->init();
+    bus_->enableDC(1ms, 0ns, 0ns);
+
+    redundancy->target_command = Command::FPWR;
+    redundancy->target_offset = reg::DC_SYSTEM_TIME_DELAY;
+    redundancy->drop_remaining = -1;
+    net_->setLinkState(3, 4, false);
+    runCycles(10);
+    EXPECT_EQ(0, delayRegister(4));         // written...
+    EXPECT_EQ(0ns, bus.prefillShift());     // ...but not acknowledged
+
+    redundancy->drop_remaining = 0;
+    runCycles(3);
+    EXPECT_EQ(600ns, bus.prefillShift());
+}
+
+
+TEST_F(DcRingTest, slave_without_dc_on_the_ring_is_measured_as_wire)
+{
+    createRing(5);
+    disableDC(2);
+    bus_->init();
+    uint16_t const station = busSlaveOf(2).address;
+    auto nominal = std::make_shared<NoReceiveTimesSocket>(socket_nominal_, station);
+    auto redundancy = std::make_shared<NoReceiveTimesSocket>(socket_redundancy_, station);
+    link_ = std::make_shared<Link>(nominal, redundancy, [](){});
+    bus_ = std::make_unique<Bus>(link_);
+    bus_->configureWaitLatency(0ns, 0ns);
+    bus_->init();
+    bus_->enableDC(1ms, 0ns, 0ns);
+
+    // The broken ring is measured once: node 2's empty answer is no reason to read it again.
+    nominal->reads = 0;
+    redundancy->reads = 0;
+    net_->setLinkState(3, 4, false);
+    runCycles(12);
+    EXPECT_EQ(1, nominal->reads);
+    EXPECT_EQ(1, redundancy->reads);
+    expectDelaysMatchRing({4}, 0, {2});
 }
 
 
@@ -2331,4 +2608,84 @@ TEST_F(DcRingTest, heal_keeps_restoring_the_delays_until_the_slaves_take_them)
     nominal->drop_remaining = 0;
     runCycles(70);
     EXPECT_EQ(nominal_delays, delayRegisters());
+}
+
+
+TEST_F(DcRingTest, latch_missed_by_a_side_of_the_break_is_sent_again)
+{
+    createRing(5);
+    auto redundancy = std::make_shared<DropFilterSocket>(socket_redundancy_);
+    relink(socket_nominal_, redundancy);
+    bus_->init();
+    bus_->enableDC(1ms, 0ns, 0ns);
+
+    // The copy of the latch for the redundancy side lost: those slaves keep the receive times of an older latch.
+    redundancy->target_command = Command::BWR;
+    redundancy->target_offset = reg::DC_RECEIVED_TIME;
+    redundancy->drop_remaining = 1;
+    net_->setLinkState(2, 3, false);
+    runCycles(20);
+    EXPECT_EQ(0, redundancy->drop_remaining);
+    expectDelaysMatchRing({3, 4});
+}
+
+
+TEST_F(DcRingTest, lost_latch_mode_write_is_sent_again)
+{
+    createRing(5);
+    auto nominal_drop = std::make_shared<DropFilterSocket>(socket_nominal_);
+    auto redundancy_drop = std::make_shared<DropFilterSocket>(socket_redundancy_);
+    auto nominal = std::make_shared<CountingSocket>(nominal_drop);
+    relink(nominal, redundancy_drop);
+    bus_->init();
+    bus_->enableDC(1ms, 0ns, 0ns);
+
+    for (auto filter : {nominal_drop, redundancy_drop})
+    {
+        filter->target_command = Command::BWR;
+        filter->target_offset = reg::DC_RECEIVE_TIME_LATCH_MODE;
+        filter->drop_remaining = 1;
+    }
+    nominal->sent.clear();
+    net_->setLinkState(2, 3, false);
+    runCycles(20);
+    EXPECT_EQ(2, nominal->count(Command::BWR, reg::DC_RECEIVE_TIME_LATCH_MODE));
+    expectDelaysMatchRing({3, 4});
+}
+
+
+TEST_F(DcRingTest, ring_broken_at_init_heals_and_breaks_again)
+{
+    // Same bus as tail_delays_stay_positive_on_a_ring_broken_at_init: the relayed time is shifted by 600 ns.
+    createRing(5);
+    disableDC(0);
+    disableDC(1);
+    net_->connect(0, 3, 1, 0);
+    net_->connect(0, 1, 2, 0);
+    net_->connect(2, 1, 3, 0);
+    net_->connect(3, 1, 4, 0);
+    net_->setInjection(0, 0);
+    net_->setSendLatency(false, 1ms);   // both copies on the wire together (the redundancy one is routed 1 ms later)
+    net_->setLinkState(3, 4, false);
+    link_ = std::make_shared<Link>(socket_nominal_, socket_redundancy_, [](){});
+    auto probe = std::make_unique<ProbeBus>(link_);
+    ProbeBus& bus = *probe;
+    bus_ = std::move(probe);
+    bus_->configureWaitLatency(0ns, 0ns);
+    bus_->init();
+    bus_->enableDC(1ms, 0ns, 0ns);
+    runCycles(20);
+    ASSERT_EQ(600ns, bus.prefillShift());
+
+    // Healed: nothing reads the relayed time any more. The closed ring was never measured: its delays stay.
+    net_->setLinkState(3, 4, true);
+    runCycles(5);
+    EXPECT_EQ(0ns, bus.prefillShift());
+
+    // A break elsewhere is still measured, and the slaves cut from the reference follow it.
+    net_->setLinkState(2, 3, false);
+    runCycles(20);
+    EXPECT_EQ(0, std::min(delayRegister(3), delayRegister(4)));
+    runCycles(400);
+    EXPECT_LT(worstClockError(0ns, {}, 2, {0, 1}), 1000);
 }
