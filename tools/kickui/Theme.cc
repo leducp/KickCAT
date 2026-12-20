@@ -12,8 +12,8 @@ namespace kickcat::kickui
     {
         constexpr float LABEL_WIDTH = 150.0f;
 
-        bool expert_      = false;
-        bool mode_changed_ = false;
+        bool expert_          = false;
+        int  mode_generation_ = 0;
 
         struct Box
         {
@@ -234,8 +234,11 @@ namespace kickcat::kickui
 
     void setExpert(bool expert, bool changed)
     {
-        expert_       = expert;
-        mode_changed_ = changed;
+        expert_ = expert;
+        if (changed)
+        {
+            ++mode_generation_;
+        }
     }
 
     bool expert()
@@ -399,9 +402,14 @@ namespace kickcat::kickui
 
     bool advanced(char const* id, char const* label)
     {
-        if (mode_changed_)
+        // Each section remembers the mode generation it last followed, so one drawn for the
+        // first time after a switch (another page, another slave) follows it too.
+        ImGuiStorage* storage = ImGui::GetStateStorage();
+        ImGuiID const key = ImGui::GetID(id) + 1;
+        if (storage->GetInt(key, -1) != mode_generation_)
         {
             ImGui::SetNextItemOpen(expert_, ImGuiCond_Always);
+            storage->SetInt(key, mode_generation_);
         }
         ImGui::PushID(id);
         ImGui::PushStyleColor(ImGuiCol_Text, color::MUTED);
