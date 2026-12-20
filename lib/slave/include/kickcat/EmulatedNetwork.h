@@ -46,9 +46,16 @@ namespace kickcat
         // both endpoints to loopback and triggers a one-time order/DL_STATUS rebuild.
         void setLinkState(size_t node_a, size_t node_b, bool up);
 
+        // Break or heal the cable between a master port and the slave it is plugged in.
+        void setMasterLinkState(bool redundancy, bool up);
+
+        // Time a frame takes from the master to the wire of a master port, added to the instant it is routed: models
+        // the latency of the master's send path.
+        void setSendLatency(bool redundancy, nanoseconds latency) { send_latency_[redundancy] = latency; }
+
         // Route a received frame through the slaves in physical order. `redundancy`
         // selects the tail injection path (meaningful only when redundancy is set).
-        // Returns false when an ESC destroyed the frame (circulating flag already set
+        // Returns false when the frame is lost at a closed port or an ESC destroyed it (circulating flag already set
         // at a closed port 0): the frame must not be delivered back to the master.
         bool route(Frame& frame, bool redundancy = false);
 
@@ -62,7 +69,7 @@ namespace kickcat
         // True when a frame injected at the head reaches the tail injection point, so
         // the ring is closed: a frame entering one master port leaves the other. When
         // a wire is broken each half loops back to the port it came from instead.
-        bool   ringIntact()    const { return ring_intact_; }
+        bool   ringIntact()    const { return routes_[0].end == RouteEnd::CROSSES; }
 
     private:
         struct Port
@@ -70,7 +77,9 @@ namespace kickcat
             size_t  peer_node = NO_NODE;   // connected slave, NO_NODE if open or to the master
             uint8_t peer_port = 0;
             bool    to_master = false;     // master injection point on this port
-            bool    up        = true;      // physical link present (false == broken wire)
+            bool    up        = true;      // physical link present (false == broken wire or master cable)
+
+            bool linked() const { return (to_master or (peer_node != NO_NODE)) and up; }
         };
         struct Node
         {
@@ -86,9 +95,25 @@ namespace kickcat
             bool   port0_closed;
         };
 
+        // Where the frame injected at a master port leaves the network.
+        enum class RouteEnd
+        {
+            RETURNS,    // back through the master port it entered
+            CROSSES,    // through the other master port: the ring is closed
+            LOST,       // at a closed port
+        };
+        struct Route
+        {
+            std::vector<Hop> order;    // EPU passages in physical processing order
+            RouteEnd end = RouteEnd::RETURNS;
+        };
+
         void buildLine();
         void rebuild();
         bool isValidInjection(size_t node, uint8_t port) const;
+
+        // A port exchanges frames when its loop setting (ESC DL control 0x0101) and its link let it.
+        bool portOpen(size_t node, uint8_t p) const;
 
         // Physical frame walk from a master injection point. The EtherCAT processing unit
         // sits between port 0 and the forwarding chain, so a node processes the frame each
@@ -97,6 +122,7 @@ namespace kickcat
         // through a master port (recorded in exit_node/exit_port), or when the walk budget
         // is exhausted - exit_node then keeps its caller-provided value (NO_NODE after
         // rebuild()).
+        Route walkRoute(size_t node, uint8_t port, size_t other_node, uint8_t other_port, size_t budget) const;
         bool walkFrame(size_t node, uint8_t entry_port, std::vector<Hop>& order,
                        size_t& exit_node, uint8_t& exit_port, size_t& budget) const;
         nanoseconds buildReceiveTimes(size_t node, uint8_t entry_port, nanoseconds t_in, std::vector<bool>& visited);
@@ -111,8 +137,7 @@ namespace kickcat
         size_t  redundancy_node_ = NO_NODE;
         uint8_t redundancy_port_ = 0;
 
-        std::vector<Hop> order_nominal_;         // EPU passages in physical processing order
-        std::vector<Hop> order_redundancy_;
+        std::array<Route, 2> routes_;            // frame injected at the nominal, redundancy master port
         std::vector<uint8_t> latching_hop_;      // per hop of the routed order, sized at rebuild
 
         // Per-(node, port) DC receive-time offset and per-node EPU offset, relative
@@ -121,8 +146,11 @@ namespace kickcat
         std::vector<std::array<bool, PORT_COUNT>> recv_reached_;
         std::vector<nanoseconds> epu_offset_;
 
+        std::vector<uint8_t> loop_;              // per node loop settings in force, sampled at rebuild
+        nanoseconds loop_revert_at_{nanoseconds::max()};
+        std::array<nanoseconds, 2> send_latency_{};
+
         bool custom_topology_ = false;   // true once connect() drops the default line
-        bool ring_intact_ = false;       // head injection reaches the tail injection point
         bool dirty_ = true;
     };
 }
