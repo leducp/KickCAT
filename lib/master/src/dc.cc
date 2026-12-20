@@ -288,7 +288,7 @@ namespace kickcat
         broadcastWrite(reg::DC_RECEIVE_TIME_LATCH_MODE, &latch_mode, sizeof(latch_mode));
 
         uint8_t dummy = 0;
-        broadcastWrite(reg::DC_RECEIVED_TIME, &dummy, 1);
+        dc_latch_count_ = broadcastWrite(reg::DC_RECEIVED_TIME, &dummy, 1);
 
         for (auto& slave : slaves_)
         {
@@ -1016,7 +1016,10 @@ namespace kickcat
             }
         }
         dc_measure_phase_ = RingMeasure::LATCH_MODE;
-        dc_measure_cursor_ = 0;
+        dc_measure_mode_done_ = false;
+        dc_measure_mode_.assign(slaves_.size(), 0);
+        dc_measure_latched_ = false;
+        dc_latch_previous_ = -1;
     }
 
 
@@ -1162,7 +1165,8 @@ namespace kickcat
             {
                 // Receive time latch mode per side (ESC datasheet sec. I 9.1.2.1, ET1200): processing direction from
                 // the nominal port, forwarding direction from the redundancy port. Unknown sides stay processing.
-                if (dc_measure_cursor_ == 0)
+                // Each write is repeated until its frame comes back; the latch waits for all of them.
+                if (not dc_measure_mode_done_)
                 {
                     if (budget == 0)
                     {
@@ -1170,24 +1174,39 @@ namespace kickcat
                     }
                     --budget;
                     uint8_t const processing = PROCESSING_DIRECTION;
+                    auto done = [this](DatagramHeader const*, uint8_t const*, uint16_t)
+                    {
+                        dc_measure_mode_done_ = true;
+                        return DatagramState::OK;
+                    };
                     link_->addDatagram(Command::BWR, createAddress(0, reg::DC_RECEIVE_TIME_LATCH_MODE), &processing,
-                                       sizeof(processing), acknowledged, ignored);
-                    dc_measure_cursor_ = 1;
+                                       sizeof(processing), done, ignored);
+                    return;
                 }
-                while ((dc_measure_cursor_ <= n) and (budget > 0))
+
+                bool pending = false;
+                for (std::size_t i = 0; (i < n) and (not dc_measure_tail_.empty()); ++i)
                 {
-                    std::size_t const i = dc_measure_cursor_ - 1;
-                    ++dc_measure_cursor_;
-                    if (dc_measure_tail_.empty() or (not dc_measure_tail_[i]))
+                    if ((not dc_measure_tail_[i]) or dc_measure_mode_[i])
+                    {
+                        continue;
+                    }
+                    pending = true;
+                    if (budget == 0)
                     {
                         continue;
                     }
                     --budget;
                     uint8_t const forwarding = FORWARDING_DIRECTION;
+                    auto done = [this, i](DatagramHeader const*, uint8_t const*, uint16_t)
+                    {
+                        dc_measure_mode_[i] = 1;
+                        return DatagramState::OK;
+                    };
                     link_->addDatagram(Command::FPWR, createAddress(slaves_[i].address, reg::DC_RECEIVE_TIME_LATCH_MODE),
-                                       &forwarding, sizeof(forwarding), acknowledged, ignored);
+                                       &forwarding, sizeof(forwarding), done, ignored);
                 }
-                if (dc_measure_cursor_ > n)
+                if (not pending)
                 {
                     dc_measure_phase_ = RingMeasure::LATCH;
                 }
@@ -1195,6 +1214,22 @@ namespace kickcat
             }
             case RingMeasure::LATCH:
             {
+                // Every slave must have latched, the copies adding up to the latch of the measurement in enableDC(),
+                // or to the same count twice in a row (slaves gone): a copy lost leaves its side with older times.
+                if (dc_measure_latched_)
+                {
+                    dc_measure_.assign(n, Slave{});
+                    for (std::size_t i = 0; i < n; ++i)
+                    {
+                        dc_measure_[i].address = slaves_[i].address;
+                        dc_measure_[i].esc = slaves_[i].esc;
+                    }
+                    dc_measure_reads_.assign(n, 0);
+                    dc_measure_attempts_.assign(n, 0);
+                    dc_measure_phase_ = RingMeasure::READ;
+                    return;
+                }
+
                 // In the cyclic frame, as ETG.1500 5.13.2 does for the continuous propagation delay measurement.
                 if (budget == 0)
                 {
@@ -1202,17 +1237,14 @@ namespace kickcat
                 }
                 --budget;
                 uint8_t const latch = 0;
-                link_->addDatagram(Command::BWR, createAddress(0, reg::DC_RECEIVED_TIME), &latch, sizeof(latch),
-                                   acknowledged, ignored);
-                dc_measure_.assign(n, Slave{});
-                for (std::size_t i = 0; i < n; ++i)
+                auto seen = [this](DatagramHeader const*, uint8_t const*, uint16_t wkc)
                 {
-                    dc_measure_[i].address = slaves_[i].address;
-                    dc_measure_[i].esc = slaves_[i].esc;
-                }
-                dc_measure_reads_.assign(n, 0);
-                dc_measure_attempts_.assign(n, 0);
-                dc_measure_phase_ = RingMeasure::READ;
+                    dc_measure_latched_ = (wkc == dc_latch_count_) or (wkc == dc_latch_previous_);
+                    dc_latch_previous_ = wkc;
+                    return DatagramState::OK;
+                };
+                link_->addDatagram(Command::BWR, createAddress(0, reg::DC_RECEIVED_TIME), &latch, sizeof(latch),
+                                   seen, ignored);
                 return;
             }
             case RingMeasure::READ:

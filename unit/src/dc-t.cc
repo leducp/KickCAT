@@ -2286,7 +2286,7 @@ TEST_F(DcRingTest, frmw_answer_without_the_reference_is_no_reference_reading)
 }
 
 
-TEST_F(DcRingTest, lost_probe_answer_is_no_proof_of_a_cut_off_slave)
+TEST_F(DcRingTest, lost_dl_status_answer_is_read_again)
 {
     createRing(5);
     auto redundancy = std::make_shared<DropFilterSocket>(socket_redundancy_);
@@ -2294,13 +2294,13 @@ TEST_F(DcRingTest, lost_probe_answer_is_no_proof_of_a_cut_off_slave)
     bus_->init();
     bus_->enableDC(1ms, 0ns, 0ns);
 
-    // The probes reach the tail through the redundancy copy: losing it leaves only the nominal copy, which missed the
-    // tail slaves rather than found them cut off.
+    // The DL status reads reach the tail through the redundancy copy: losing it leaves only the nominal copy, which
+    // missed the tail slaves rather than found them cut off.
     redundancy->target_command = Command::FPRD;
     redundancy->target_offset = reg::ESC_DL_STATUS;
     redundancy->drop_remaining = 1;
     net_->setLinkState(1, 2, false);
-    runCycles(5);
+    runCycles(10);
     EXPECT_EQ(0, redundancy->drop_remaining);
     expectDelaysMatchRing({2, 3, 4});
 }
@@ -2518,7 +2518,7 @@ TEST_F(DcRingTest, relayed_time_moves_once_the_delays_are_acknowledged)
     redundancy->target_offset = reg::DC_SYSTEM_TIME_DELAY;
     redundancy->drop_remaining = -1;
     net_->setLinkState(3, 4, false);
-    runCycles(7);
+    runCycles(10);
     EXPECT_EQ(0, delayRegister(4));         // written...
     EXPECT_EQ(0ns, bus.prefillShift());     // ...but not acknowledged
 
@@ -2623,4 +2623,47 @@ TEST_F(DcRingTest, heal_keeps_restoring_the_delays_until_the_slaves_take_them)
     nominal->drop_remaining = 0;
     runCycles(70);
     EXPECT_EQ(nominal_delays, delayRegisters());
+}
+
+
+TEST_F(DcRingTest, latch_missed_by_a_side_of_the_break_is_sent_again)
+{
+    createRing(5);
+    auto redundancy = std::make_shared<DropFilterSocket>(socket_redundancy_);
+    relink(socket_nominal_, redundancy);
+    bus_->init();
+    bus_->enableDC(1ms, 0ns, 0ns);
+
+    // The copy of the latch for the redundancy side lost: those slaves keep the receive times of an older latch.
+    redundancy->target_command = Command::BWR;
+    redundancy->target_offset = reg::DC_RECEIVED_TIME;
+    redundancy->drop_remaining = 1;
+    net_->setLinkState(2, 3, false);
+    runCycles(20);
+    EXPECT_EQ(0, redundancy->drop_remaining);
+    expectDelaysMatchRing({3, 4});
+}
+
+
+TEST_F(DcRingTest, lost_latch_mode_write_is_sent_again)
+{
+    createRing(5);
+    auto nominal_drop = std::make_shared<DropFilterSocket>(socket_nominal_);
+    auto redundancy_drop = std::make_shared<DropFilterSocket>(socket_redundancy_);
+    auto nominal = std::make_shared<CountingSocket>(nominal_drop);
+    relink(nominal, redundancy_drop);
+    bus_->init();
+    bus_->enableDC(1ms, 0ns, 0ns);
+
+    for (auto filter : {nominal_drop, redundancy_drop})
+    {
+        filter->target_command = Command::BWR;
+        filter->target_offset = reg::DC_RECEIVE_TIME_LATCH_MODE;
+        filter->drop_remaining = 1;
+    }
+    nominal->sent.clear();
+    net_->setLinkState(2, 3, false);
+    runCycles(20);
+    EXPECT_EQ(2, nominal->count(Command::BWR, reg::DC_RECEIVE_TIME_LATCH_MODE));
+    expectDelaysMatchRing({3, 4});
 }

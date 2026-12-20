@@ -433,7 +433,11 @@ namespace kickcat
         };
         RingMeasure dc_measure_phase_{RingMeasure::IDLE};
         std::vector<bool> dc_measure_tail_;           // slaves fed by the redundancy port, empty when the cut is unknown
-        std::size_t dc_measure_cursor_{0};
+        bool dc_measure_mode_done_{false};            // latch mode reset on every slave
+        std::vector<uint8_t> dc_measure_mode_;        // per slave: forwarding latch mode written
+        bool dc_measure_latched_{false};
+        uint16_t dc_latch_count_{0};                  // slaves latching the receive times in enableDC()
+        int32_t dc_latch_previous_{-1};
         std::vector<Slave> dc_measure_;               // DL status and receive times of the broken ring
         std::vector<uint8_t> dc_measure_reads_;       // per slave: answered reads (bit 0: DL status, bit 1: times)
         std::vector<uint8_t> dc_measure_attempts_;
