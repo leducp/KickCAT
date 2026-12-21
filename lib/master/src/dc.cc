@@ -43,16 +43,36 @@ namespace kickcat
         dc_info("DC reference slave is %d\n", dc_slave_->address);
 
         //-------- Apply propagation delay and system time offset -------//
-        // Trigger latch time on received registers whenever the frame pass by the port 0-3.
-        // Master time is sampled before sending the latch frame: the offsets are computed
-        // against the latched receive times, sampling after the round trip would inflate
-        // every offset by one full round trip.
-        uint8_t dummy = 0;
-        nanoseconds now = since_ecat_epoch();
-        broadcastWrite(reg::DC_RECEIVED_TIME, &dummy, 1);
+        nanoseconds now;
+        fetchDL();
+        bool const ring_closed = link_->isRingClosed();
+        if (ring_closed)
+        {
+            now = latchOnOpenedRing();
+        }
+        else
+        {
+            now = latchReceivedTimes();
+        }
 
-        fetchReceivedTimes();
-        computePropagationDelay(now);
+        // With port 0 leading to the master (ESC datasheet sec. I 3.7), only the slaves behind a broken redundancy
+        // ring have it closed: the first of them in scan order is the one next to the break, the others follow.
+        std::size_t measured = 0;
+        while ((measured < slaves_.size()) and (slaves_[measured].activePorts() & Slave::PORT0))
+        {
+            ++measured;
+        }
+        if (measured < slaves_.size())
+        {
+            dc_warning("Slave %d and the %zu after it are not fed through port 0 (redundancy ring broken, or wiring): "
+                       "they keep a delay of 0\n", slaves_[measured].address, slaves_.size() - measured - 1);
+        }
+
+        computePropagationDelay(now, measured);
+        if (ring_closed)
+        {
+            fetchDL(); // the delays were computed on the opened ring, the bus runs on the closed one
+        }
         applyMasterTime();
 
         //------------------ Static drift compensation ------------------//
@@ -208,6 +228,111 @@ namespace kickcat
 
     namespace
     {
+        constexpr uint16_t TEMPORARY_LOOP = 1 << 1;    // ESC DL control 0x0100[1]
+        constexpr uint16_t LOOP_CLOSED = 0x3;           // ESC DL control 0x0100[9:8] for port 0, 2 bits per port
+        constexpr nanoseconds LATER_HALF = nanoseconds(uint64_t(1) << 31); // half the 32-bit receive time range
+
+        struct SlavePort
+        {
+            std::size_t slave;
+            uint8_t port;
+        };
+
+        // On a closed ring exactly one open port leads to no slave: the one wired to the redundancy NIC. The children
+        // of a slave take its downstream ports in processing order (3, 1, 2).
+        SlavePort ringTail(std::vector<Slave>& slaves)
+        {
+            std::unordered_map<uint16_t, uint16_t> const topology = getTopology(slaves);
+            std::unordered_map<uint16_t, int> children;
+            for (auto const& [child, parent] : topology)
+            {
+                if (child != parent)
+                {
+                    ++children[parent];
+                }
+            }
+
+            std::vector<SlavePort> free_ports;
+            for (std::size_t i = 0; i < slaves.size(); ++i)
+            {
+                int linked = children[slaves[i].address];
+                uint8_t const open = slaves[i].activePorts();
+                for (uint8_t port : {3, 1, 2})
+                {
+                    if (not (open & (1 << port)))
+                    {
+                        continue;
+                    }
+                    if (linked > 0)
+                    {
+                        --linked;
+                        continue;
+                    }
+                    free_ports.push_back({i, port});
+                }
+            }
+            if (free_ports.size() != 1)
+            {
+                THROW_ERROR("Redundancy ring without a single port back to the master");
+            }
+            return free_ports[0];
+        }
+    }
+
+
+    nanoseconds Bus::latchReceivedTimes()
+    {
+        // Trigger latch time on received registers whenever the frame pass by the port 0-3.
+        // Master time is sampled before sending the latch frame: the offsets are computed
+        // against the latched receive times, sampling after the round trip would inflate
+        // every offset by one full round trip.
+        nanoseconds const now = since_ecat_epoch();
+        uint8_t dummy = 0;
+        broadcastWrite(reg::DC_RECEIVED_TIME, &dummy, 1);
+        fetchReceivedTimes();
+        return now;
+    }
+
+
+    nanoseconds Bus::latchOnOpenedRing()
+    {
+        // Receive times latched on a closed ring describe no round trip: the frame leaves through the tail and the
+        // other copy enters there. The tail port is closed meanwhile with the temporary setting, which the ESC undoes by
+        // itself should the master stop here (ESC datasheet sec. II 2.4.1).
+        SlavePort const tail = ringTail(slaves_);
+        Slave& slave = slaves_[tail.slave];
+        uint16_t control = 0;
+        readRegister(*link_, slave.address, reg::ESC_DL_CONTROL, control);
+        control = static_cast<uint16_t>(control & ~TEMPORARY_LOOP);
+        uint16_t const closed = static_cast<uint16_t>(control | (LOOP_CLOSED << (8 + 2 * tail.port)) | TEMPORARY_LOOP);
+
+        // A loop change applies at the end of the frame (sec. II 2.4.1): the frame behind it may still take the old
+        // path, so a single read takes it up.
+        auto settle = [this, &slave]()
+        {
+            uint16_t status = 0;
+            readRegister(*link_, slave.address, reg::ESC_DL_STATUS, status);
+        };
+
+        writeRegister(*link_, slave.address, reg::ESC_DL_CONTROL, closed);
+        settle();
+        settle(); // on the new path: the frame comes back through the nominal port once the ring is open
+        if (link_->isRingClosed())
+        {
+            writeRegister(*link_, slave.address, reg::ESC_DL_CONTROL, control);
+            THROW_ERROR("The port closed to open the redundancy ring is not the one wired back to the master");
+        }
+
+        nanoseconds const now = latchReceivedTimes();
+        fetchDL();
+        writeRegister(*link_, slave.address, reg::ESC_DL_CONTROL, control);
+        settle();
+        return now;
+    }
+
+
+    namespace
+    {
         // Find and consume an unconsumed port on parent (search order: 3 - 1 - 2 - 0)
         uint8_t parentPort(uint8_t& consumed_ports)
         {
@@ -240,7 +365,7 @@ namespace kickcat
         }
     }
 
-    void Bus::computePropagationDelay(nanoseconds master_time)
+    void Bus::computePropagationDelay(nanoseconds master_time, std::size_t measured)
     {
         // Get topology to find parent relationships
         std::unordered_map<uint16_t, uint16_t> topology = getTopology(slaves_);
@@ -262,60 +387,32 @@ namespace kickcat
 
         // Process all slaves in order
         uint16_t parenthold = 0;
-        for (auto& slave : slaves_)
+        for (std::size_t index = 0; index < slaves_.size(); ++index)
         {
+            Slave& slave = slaves_[index];
             if (slave.isDCSupport())
             {
                 // Compute time offset from ref clock
                 slave.dc_time_offset = master_time - slave.dc_ecat_received_time;
-
-                // Find entry port (port with lowest timestamp)
-                uint8_t active = slave.activePorts();
-                int8_t active_port_count = 0;
-                int8_t active_port_numbers[4];
-                nanoseconds port_timestamps[4];
-
-                // Build list of active ports and their timestamps (order: 0, 3, 1, 2)
-                if (active & Slave::PORT0)
+                if (index >= measured)
                 {
-                    active_port_numbers[active_port_count] = 0;
-                    port_timestamps[active_port_count] = slave.portTime(0);
-                    active_port_count++;
-                }
-                if (active & Slave::PORT3)
-                {
-                    active_port_numbers[active_port_count] = 3;
-                    port_timestamps[active_port_count] = slave.portTime(3);
-                    active_port_count++;
-                }
-                if (active & Slave::PORT1)
-                {
-                    active_port_numbers[active_port_count] = 1;
-                    port_timestamps[active_port_count] = slave.portTime(1);
-                    active_port_count++;
-                }
-                if (active & Slave::PORT2)
-                {
-                    active_port_numbers[active_port_count] = 2;
-                    port_timestamps[active_port_count] = slave.portTime(2);
-                    active_port_count++;
+                    slave.delay = 0ns;
+                    continue;
                 }
 
-                // Entry port is port with the lowest timestamp
-                uint8_t entry_port = 0;
-                if ((active_port_count > 1) and (port_timestamps[1] < port_timestamps[entry_port]))
+                // Port 0 leads to the master (ESC datasheet sec. I 3.7): every other port latches the frame after it.
+                // portDelta() keeps that order across a wrap of the 32-bit receive times.
+                uint8_t const active = slave.activePorts();
+                for (uint8_t port = 1; port < 4; ++port)
                 {
-                    entry_port = 1;
+                    if ((active & (1 << port)) and (slave.portDelta(port, 0) >= LATER_HALF))
+                    {
+                        dc_error("Slave %d is entered through port %d: port 0 must lead to the master (ESC datasheet "
+                                 "sec. I 3.7)\n", slave.address, port);
+                        THROW_ERROR("A slave is entered through a port other than 0");
+                    }
                 }
-                if ((active_port_count > 2) and (port_timestamps[2] < port_timestamps[entry_port]))
-                {
-                    entry_port = 2;
-                }
-                if ((active_port_count > 3) and (port_timestamps[3] < port_timestamps[entry_port]))
-                {
-                    entry_port = 3;
-                }
-                entry_port = active_port_numbers[entry_port];
+                uint8_t const entry_port = 0;
                 entry_ports[slave.address] = entry_port;
 
                 // Consume entry port from consumed ports

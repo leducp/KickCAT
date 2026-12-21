@@ -66,13 +66,23 @@ throws.
 receive time register. Each slave records the frame's arrival time at each port. The
 master reads the four port times from each slave.
 
+On a closed redundancy ring, the frame leaves through the tail slave's port wired to
+the redundancy NIC and never comes back: its port times are no round trips. The master
+closes that port for the measurement, so the ring is measured as a line, then opens it
+again.
+
 **3. Calculate delays and offsets.** The master uses the port status to find each
 slave's parent and entry port. For each DC slave, it finds the DC parent and
 calculates the delay from the reference. The calculation uses half the difference
 between the parent's round-trip time and the round-trip time in the child's branch.
-It accounts for branches and slaves without DC. The master writes the delay and
+It accounts for branches. The master writes the delay and
 clock offset to each slave. The offset aligns the local clock with the master's
 time, measured from January 1, 2000.
+
+Port 0 of each slave must lead to the master (ESC datasheet section I, 3.7): a slave
+entered through another port makes `enableDC()` throw. On a redundancy ring that is
+already broken, the slaves fed by the redundancy port are entered through another
+port: they keep a delay of 0 and the master logs a warning.
 
 **4. Compensate for drift at startup.** The master configures the slave clock
 filters and sends 15,000 drift compensation frames. Each distributes the reference
@@ -98,7 +108,9 @@ independently of the master's clock.
 
 The master fills the datagram with its own time before sending it. If a break in the
 ring prevents a slave from receiving the reference time, it receives the master's
-time instead of zero.
+time instead of zero. Its delay stays the one measured on the closed ring: until the
+next `enableDC()`, it keeps an offset of about the difference between its paths from
+the two master ports.
 
 ## Keeping the master in step
 
