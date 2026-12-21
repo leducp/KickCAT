@@ -157,3 +157,9 @@ option(DEBUG_DC_INFO    "Enable distributed clock info level traces" OFF)
 if (DEBUG_DC_INFO)
   add_compile_definitions(DEBUG_DC_INFO)
 endif()
+
+#### ENI debug management
+option(DEBUG_ENI_ERROR   "Enable ENI debug error level traces" OFF)
+if (DEBUG_ENI_ERROR)
+  add_compile_definitions(DEBUG_ENI_ERROR)
+endif()

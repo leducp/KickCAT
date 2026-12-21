@@ -11,6 +11,7 @@
 #include "kickcat/Units.h"
 #include "kickcat/Error.h"
 #include "kickcat/OS/Time.h"
+#include "kickcat/Result.h"
 
 namespace kickcat
 {
@@ -170,8 +171,8 @@ namespace kickcat
             PO   = 1 << 14,  // PreOp     -> Op (ENI XSD only)
         };
         char const* toString(Type t);
-        Type fromString(std::string_view text);   // throws std::invalid_argument
-        Type between(State from, State to);       // NONE if no transition matches
+        result<Type> fromString(std::string_view text);   // EINVAL if text names no transition
+        result<Type> between(State from, State to);       // ENOENT if no transition matches
     }
     using Transitions = uint16_t;   // OR of transition::Type
 

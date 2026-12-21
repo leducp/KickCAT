@@ -5,6 +5,46 @@ using namespace tinyxml2;
 
 namespace kickcat::xml
 {
+    namespace
+    {
+        class XmlErrorCategory : public std::error_category
+        {
+        public:
+            char const* name() const noexcept override
+            {
+                return "kickcat.xml";
+            }
+
+            std::string message(int ev) const override
+            {
+                switch (static_cast<Error>(ev))
+                {
+                    case Error::missing_element: { return "missing mandatory element"; }
+                    case Error::invalid_value:   { return "invalid value";             }
+                    case Error::unsupported:     { return "not supported";             }
+                    case Error::malformed_xml:   { return "malformed XML";             }
+                }
+                return "unknown xml error (" + std::to_string(ev) + ")";
+            }
+        };
+    }
+
+    std::error_category const& xml_error_category()
+    {
+        static XmlErrorCategory category;
+        return category;
+    }
+
+    std::error_code make_error_code(Error e)
+    {
+        return {static_cast<int>(e), xml_error_category()};
+    }
+
+    Failure::Failure(std::error_code code, std::string const& what)
+        : std::invalid_argument(what)
+        , code_(code)
+    { }
+
     std::string pathOf(XMLElement const* elem)
     {
         std::string path;
@@ -35,9 +75,9 @@ namespace kickcat::xml
         return path;
     }
 
-    void fail(XMLElement const* where, std::string const& what)
+    void fail(XMLElement const* where, std::string const& what, Error why)
     {
-        throw std::invalid_argument(what + " in " + pathOf(where));
+        throw Failure(why, what + " in " + pathOf(where));
     }
 
     XMLElement* require(XMLElement* parent, char const* name)
@@ -45,7 +85,7 @@ namespace kickcat::xml
         XMLElement* child = parent->FirstChildElement(name);
         if (child == nullptr)
         {
-            fail(parent, std::string{"missing mandatory <"} + name + ">");
+            fail(parent, std::string{"missing mandatory <"} + name + ">", Error::missing_element);
         }
         return child;
     }

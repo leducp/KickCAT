@@ -45,20 +45,16 @@ namespace
         for (XMLElement* t = parent->FirstChildElement("Transition"); t != nullptr; t = t->NextSiblingElement("Transition"))
         {
             std::string text = textOf(t);
-            transition::Type type = transition::NONE;
-            try
+            result<transition::Type> type = transition::fromString(text);
+            if (not type)
             {
-                type = transition::fromString(text);
+                fail(t, "unknown Transition '" + text + "'");
             }
-            catch (std::invalid_argument const& e)
-            {
-                fail(t, e.what());
-            }
-            if ((type & ESI_TRANSITIONS) == 0)
+            if ((*type & ESI_TRANSITIONS) == 0)
             {
                 fail(t, "Transition '" + text + "' is not allowed in an ESI InitCmd");
             }
-            out |= type;
+            out |= *type;
         }
         if (out == 0)
         {
