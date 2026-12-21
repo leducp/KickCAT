@@ -6,21 +6,6 @@ namespace kickcat
 {
     namespace
     {
-        // EtherCAT port forwarding/processing order.
-        constexpr std::array<uint8_t, 4> PORT_ORDER{0, 3, 1, 2};
-
-        uint8_t indexInOrder(uint8_t port)
-        {
-            for (uint8_t i = 0; i < 4; ++i)
-            {
-                if (PORT_ORDER[i] == port)
-                {
-                    return i;
-                }
-            }
-            return 0;
-        }
-
         // ESC datasheet sec. II 2.15.1.1: other writes to 0x0900 count the WKC without latching.
         bool latchesReceiveTimes(Command command)
         {
@@ -123,7 +108,7 @@ namespace kickcat
             order.push_back({node, false});
         }
 
-        uint8_t start = indexInOrder(entry_port);
+        uint8_t start = portOrderIndex(entry_port);
         for (uint8_t k = 1; k < PORT_COUNT; ++k)
         {
             uint8_t p = PORT_ORDER[(start + k) % PORT_COUNT];
@@ -172,7 +157,7 @@ namespace kickcat
         nanoseconds const fwd = nodes_[node].esc->forwardingDelay();
         nanoseconds t = t_in + fwd;
 
-        uint8_t start = indexInOrder(entry_port);
+        uint8_t start = portOrderIndex(entry_port);
         for (uint8_t k = 1; k < PORT_COUNT; ++k)
         {
             uint8_t p = PORT_ORDER[(start + k) % PORT_COUNT];

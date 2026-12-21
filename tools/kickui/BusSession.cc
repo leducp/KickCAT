@@ -84,17 +84,18 @@ namespace kickcat::kickui
                 bus.processAwaitingFrames();
             }
 
-            std::unordered_map<uint16_t, uint16_t> parents;
-            try
+            std::unordered_map<uint16_t, TopologyLink> parents;
+            auto topology = getTopology(slaves);
+            if (topology)
             {
-                parents = getTopology(slaves);   // child address -> parent address
+                parents = std::move(*topology);
                 info.valid = true;
             }
-            catch (std::exception const& e)
+            else
             {
-                // A slave reporting zero open ports (mid break/heal) throws; fall
+                // A slave reporting zero open ports (mid break/heal) fails; fall
                 // back to a flat list so the per-port state is still shown.
-                info.error = e.what();
+                info.error = topology.error().message();
             }
 
             info.nodes.reserve(slaves.size());
@@ -110,7 +111,7 @@ namespace kickcat::kickui
                 auto it = parents.find(slave.address);
                 if (it != parents.end())
                 {
-                    node.parent_address = it->second;
+                    node.parent_address = it->second.parent;
                 }
                 node.open_ports = slave.countOpenPorts();
 

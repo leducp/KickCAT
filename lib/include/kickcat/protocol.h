@@ -381,6 +381,22 @@ namespace kickcat
         }
     }
 
+    // Frame processing order through the ESC ports (ESC datasheet sec. I).
+    constexpr std::array<uint8_t, 4> PORT_ORDER{0, 3, 1, 2};
+
+    constexpr uint8_t portOrderIndex(uint8_t port)
+    {
+        uint8_t index = 0;
+        for (uint8_t i = 0; i < PORT_ORDER.size(); ++i)
+        {
+            if (PORT_ORDER[i] == port)
+            {
+                index = i;
+            }
+        }
+        return index;
+    }
+
     KICKCAT_PACKED_BEGIN
     struct DLStatus
     {

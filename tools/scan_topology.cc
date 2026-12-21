@@ -437,13 +437,22 @@ int main(int argc, char* argv[])
     printf("\n=== Topology ===\n");
     try
     {
-        print(getTopology(slaves), slaves);
+        bus.fetchReceivedTimes();
     }
     catch (std::exception const& e)
     {
+        fprintf(stderr, "Could not read every DC receive time, the topology may be less certain: %s\n", e.what());
+    }
+    auto topology = getTopology(slaves);
+    if (topology)
+    {
+        print(*topology, slaves);
+    }
+    else
+    {
         // A slave reporting no open port (a link coming up or going down mid scan) makes the
         // parent resolution fail: the report above still stands, only the tree is lost.
-        fprintf(stderr, "Could not resolve the topology: %s\n", e.what());
+        fprintf(stderr, "Could not resolve the topology: %s\n", topology.error().message().c_str());
     }
 
     if (any_detail)

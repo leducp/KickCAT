@@ -177,6 +177,111 @@ namespace kickcat
         return previous_port;
     }
 
+    uint8_t Slave::openPorts() const
+    {
+        uint8_t open = 0;
+        for (uint8_t port = 0; port < 4; ++port)
+        {
+            if (dl_status.communication(port))
+            {
+                open |= static_cast<uint8_t>(1 << port);
+            }
+        }
+        return open;
+    }
+
+    bool Slave::hasReceiveTimes() const
+    {
+        // ESC datasheet sec. I 9.1.2: devices with more than 2 ports support the receive times even without DC.
+        if ((not isDCSupport()) and (countOpenPorts() <= 2))
+        {
+            return false;
+        }
+
+        // Never latched: every open port still holds the same value.
+        uint8_t const open = openPorts();
+        bool first = true;
+        nanoseconds reference{0};
+        for (uint8_t port = 0; port < 4; ++port)
+        {
+            if (not (open & (1 << port)))
+            {
+                continue;
+            }
+            if (first)
+            {
+                reference = dc_received_time[port];
+                first = false;
+            }
+            else if (dc_received_time[port] != reference)
+            {
+                return true;
+            }
+        }
+        return countOpenPorts() == 1;
+    }
+
+    nanoseconds Slave::receiveDelta(uint8_t port_from, uint8_t port_to) const
+    {
+        uint32_t const from = static_cast<uint32_t>(dc_received_time[port_from].count());
+        uint32_t const to   = static_cast<uint32_t>(dc_received_time[port_to].count());
+        return nanoseconds(static_cast<uint32_t>(to - from));
+    }
+
+    uint8_t Slave::earliestPort() const
+    {
+        // The entry port is the one every other open port is latched after: smallest span to the last one.
+        uint8_t const open = openPorts();
+        uint8_t entry = 0;
+        nanoseconds best = nanoseconds::max();
+        for (uint8_t candidate : PORT_ORDER)
+        {
+            if (not (open & (1 << candidate)))
+            {
+                continue;
+            }
+            nanoseconds span{0};
+            for (uint8_t port = 0; port < 4; ++port)
+            {
+                if (open & (1 << port))
+                {
+                    span = std::max(span, receiveDelta(candidate, port));
+                }
+            }
+            if (span < best)
+            {
+                best = span;
+                entry = candidate;
+            }
+        }
+        return entry;
+    }
+
+    uint8_t Slave::previousOpenPort(uint8_t entry, uint8_t port) const
+    {
+        uint8_t const open = openPorts();
+        uint8_t const start = portOrderIndex(entry);
+        uint8_t previous = entry;
+        for (uint8_t k = 1; k < 4; ++k)
+        {
+            uint8_t const next = PORT_ORDER[(start + k) % 4];
+            if (next == port)
+            {
+                break;
+            }
+            if (open & (1 << next))
+            {
+                previous = next;
+            }
+        }
+        return previous;
+    }
+
+    nanoseconds Slave::receiveSpan(uint8_t entry) const
+    {
+        return receiveDelta(entry, previousOpenPort(entry, entry));
+    }
+
     Slave* findSlaveByAddress(std::vector<Slave>& slaves, uint16_t address)
     {
         auto it = std::find_if(slaves.begin(), slaves.end(),
