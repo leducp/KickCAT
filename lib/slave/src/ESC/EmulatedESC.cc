@@ -1,6 +1,7 @@
 #include <cstring>
 
 #include "kickcat/ESC/EmulatedESC.h"
+#include "kickcat/Error.h"
 #include "kickcat/OS/Filesystem.h"
 #include "kickcat/OS/Time.h"
 #include "kickcat/debug.h"
@@ -51,7 +52,12 @@ namespace kickcat
 
     void EmulatedESC::loadEeprom(std::string const& path)
     {
-        loadEeprom(filesystem::readFile(path));
+        result<std::vector<uint8_t>> image = filesystem::readFile(path);
+        if (not image)
+        {
+            THROW_ERROR("Cannot load EEPROM");
+        }
+        loadEeprom(*image);
     }
 
     void EmulatedESC::loadEeprom(std::vector<uint16_t> const& eeprom_data)

@@ -89,8 +89,15 @@ int main(int argc, char** argv)
         if (hb) { std::fputs(s.c_str(), hb); std::fclose(hb); }
     };
 
+    result<std::vector<std::string>> listed = filesystem::listFilesRecursive(dir);
+    if (not listed)
+    {
+        std::cerr << "Cannot list " << dir << ": " << listed.error().message() << std::endl;
+        return 2;
+    }
+
     std::vector<std::string> xmls;
-    for (auto& file : filesystem::listFilesRecursive(dir))
+    for (auto& file : *listed)
     {
         if (filesystem::extension(file) == ".xml") { xmls.push_back(file); }
     }

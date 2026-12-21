@@ -1,18 +1,19 @@
 #include <windows.h>
 
-#include <stdexcept>
 #include <string>
 
-#include "Error.h"
 #include "OS/Filesystem.h"
 
 namespace kickcat::filesystem
 {
-    #define THROW_LAST_ERROR(msg) (throw std::system_error(static_cast<int>(GetLastError()), std::system_category(), LOCATION(": " msg)))
-
     namespace
     {
         constexpr DWORD CHUNK_SIZE = 64 * 1024;
+
+        unexpected<std::error_code> failure(DWORD error)
+        {
+            return unexpected{std::error_code{static_cast<int>(error), std::system_category()}};
+        }
 
         bool isAbsent(DWORD error)
         {
@@ -35,52 +36,40 @@ namespace kickcat::filesystem
         return (attributes & FILE_ATTRIBUTE_DIRECTORY) != 0;
     }
 
-    bool createDirectory(std::string const& path)
+    result<void> createDirectory(std::string const& path)
     {
-        if (CreateDirectoryA(path.c_str(), nullptr) != 0)
+        if ((CreateDirectoryA(path.c_str(), nullptr) != 0) or (GetLastError() == ERROR_ALREADY_EXISTS))
         {
-            return true;
+            return {};
         }
-        if (GetLastError() == ERROR_ALREADY_EXISTS)
-        {
-            return false;
-        }
-        THROW_LAST_ERROR("CreateDirectory() failed");
+        return failure(GetLastError());
     }
 
-    bool removeFile(std::string const& path)
+    result<void> removeFile(std::string const& path)
     {
-        if (DeleteFileA(path.c_str()) != 0)
+        if ((DeleteFileA(path.c_str()) != 0) or isAbsent(GetLastError()))
         {
-            return true;
+            return {};
         }
-        if (isAbsent(GetLastError()))
-        {
-            return false;
-        }
-        THROW_LAST_ERROR("DeleteFile() failed");
+        return failure(GetLastError());
     }
 
-    bool removeDirectory(std::string const& path)
+    result<void> removeDirectory(std::string const& path)
     {
-        if (RemoveDirectoryA(path.c_str()) != 0)
+        if ((RemoveDirectoryA(path.c_str()) != 0) or isAbsent(GetLastError()))
         {
-            return true;
+            return {};
         }
-        if (isAbsent(GetLastError()))
-        {
-            return false;
-        }
-        THROW_LAST_ERROR("RemoveDirectory() failed");
+        return failure(GetLastError());
     }
 
-    std::vector<Entry> list(std::string const& path)
+    result<std::vector<Entry>> list(std::string const& path)
     {
         WIN32_FIND_DATAA item;
         HANDLE search = FindFirstFileA(join(path, "*").c_str(), &item);
         if (search == INVALID_HANDLE_VALUE)
         {
-            THROW_LAST_ERROR("FindFirstFile() failed");
+            return failure(GetLastError());
         }
 
         std::vector<Entry> entries;
@@ -99,7 +88,7 @@ namespace kickcat::filesystem
         FindClose(search);
         if (error != ERROR_NO_MORE_FILES)
         {
-            throw std::system_error(static_cast<int>(error), std::system_category(), LOCATION(": FindNextFile() failed"));
+            return failure(error);
         }
         return entries;
     }
@@ -107,7 +96,7 @@ namespace kickcat::filesystem
     namespace
     {
         // Takes ownership of file
-        std::vector<uint8_t> readAll(HANDLE file)
+        result<std::vector<uint8_t>> readAll(HANDLE file)
         {
             std::vector<uint8_t> content;
             LARGE_INTEGER size;
@@ -124,7 +113,7 @@ namespace kickcat::filesystem
                 {
                     DWORD error = GetLastError();
                     CloseHandle(file);
-                    throw std::system_error(static_cast<int>(error), std::system_category(), LOCATION(": ReadFile() failed"));
+                    return failure(error);
                 }
                 if (count == 0)
                 {
@@ -138,7 +127,7 @@ namespace kickcat::filesystem
         }
 
         // Takes ownership of file
-        void writeAll(HANDLE file, void const* data, std::size_t size)
+        result<void> writeAll(HANDLE file, void const* data, std::size_t size)
         {
             auto const* bytes = static_cast<uint8_t const*>(data);
             std::size_t written = 0;
@@ -155,22 +144,23 @@ namespace kickcat::filesystem
                 {
                     DWORD error = GetLastError();
                     CloseHandle(file);
-                    throw std::system_error(static_cast<int>(error), std::system_category(), LOCATION(": WriteFile() failed"));
+                    return failure(error);
                 }
                 written += count;
             }
 
             CloseHandle(file);
+            return {};
         }
 
-        // Closes file and throws if it is not a regular file with a single name. Opened with
+        // Closes file and fails if it is not a regular file with a single name. Opened with
         // FILE_FLAG_OPEN_REPARSE_POINT, a symbolic link or a junction is the handle itself and shows in its attributes.
-        void checkRegular(HANDLE file)
+        result<void> checkRegular(HANDLE file)
         {
             if (GetFileType(file) != FILE_TYPE_DISK)
             {
                 CloseHandle(file);
-                throw std::system_error(ERROR_ACCESS_DENIED, std::system_category(), LOCATION(": not a regular file"));
+                return failure(ERROR_ACCESS_DENIED);
             }
 
             BY_HANDLE_FILE_INFORMATION info;
@@ -178,56 +168,61 @@ namespace kickcat::filesystem
             {
                 DWORD error = GetLastError();
                 CloseHandle(file);
-                throw std::system_error(static_cast<int>(error), std::system_category(), LOCATION(": GetFileInformationByHandle() failed"));
+                return failure(error);
             }
             if (info.dwFileAttributes & (FILE_ATTRIBUTE_REPARSE_POINT | FILE_ATTRIBUTE_DIRECTORY))
             {
                 CloseHandle(file);
-                throw std::system_error(ERROR_ACCESS_DENIED, std::system_category(), LOCATION(": not a regular file"));
+                return failure(ERROR_ACCESS_DENIED);
             }
             if (info.nNumberOfLinks > 1)
             {
                 CloseHandle(file);
-                throw std::system_error(ERROR_ACCESS_DENIED, std::system_category(), LOCATION(": file with several hard links"));
+                return failure(ERROR_ACCESS_DENIED);
             }
+            return {};
         }
     }
 
-    std::vector<uint8_t> readFile(std::string const& path)
+    result<std::vector<uint8_t>> readFile(std::string const& path)
     {
         HANDLE file = CreateFileA(path.c_str(), GENERIC_READ, FILE_SHARE_READ, nullptr,
                                   OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
         if (file == INVALID_HANDLE_VALUE)
         {
-            THROW_LAST_ERROR("CreateFile() for reading failed");
+            return failure(GetLastError());
         }
         return readAll(file);
     }
 
-    void writeFile(std::string const& path, void const* data, std::size_t size)
+    result<void> writeFile(std::string const& path, void const* data, std::size_t size)
     {
         HANDLE file = CreateFileA(path.c_str(), GENERIC_WRITE, 0, nullptr,
                                   CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
         if (file == INVALID_HANDLE_VALUE)
         {
-            THROW_LAST_ERROR("CreateFile() for writing failed");
+            return failure(GetLastError());
         }
-        writeAll(file, data, size);
+        return writeAll(file, data, size);
     }
 
-    std::vector<uint8_t> readRegularFile(std::string const& path)
+    result<std::vector<uint8_t>> readRegularFile(std::string const& path)
     {
         HANDLE file = CreateFileA(path.c_str(), GENERIC_READ, FILE_SHARE_READ, nullptr,
                                   OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL | FILE_FLAG_OPEN_REPARSE_POINT, nullptr);
         if (file == INVALID_HANDLE_VALUE)
         {
-            THROW_LAST_ERROR("CreateFile() for reading failed");
+            return failure(GetLastError());
         }
-        checkRegular(file);
+        result<void> regular = checkRegular(file);
+        if (not regular)
+        {
+            return unexpected{regular.error()};
+        }
         return readAll(file);
     }
 
-    void writeRegularFile(std::string const& path, void const* data, std::size_t size)
+    result<void> writeRegularFile(std::string const& path, void const* data, std::size_t size)
     {
         // CREATE_NEW fails on any existing name, a link included
         std::string temporary = path + "." + std::to_string(GetCurrentProcessId()) + ".tmp";
@@ -235,24 +230,22 @@ namespace kickcat::filesystem
                                   CREATE_NEW, FILE_ATTRIBUTE_NORMAL, nullptr);
         if (file == INVALID_HANDLE_VALUE)
         {
-            THROW_LAST_ERROR("CreateFile() for writing failed");
+            return failure(GetLastError());
         }
 
-        try
-        {
-            writeAll(file, data, size);
-        }
-        catch (...)
+        result<void> written = writeAll(file, data, size);
+        if (not written)
         {
             DeleteFileA(temporary.c_str());
-            throw;
+            return written;
         }
 
         if (MoveFileExA(temporary.c_str(), path.c_str(), MOVEFILE_REPLACE_EXISTING) == 0)
         {
             DWORD error = GetLastError();
             DeleteFileA(temporary.c_str());
-            throw std::system_error(static_cast<int>(error), std::system_category(), LOCATION(": MoveFileEx() failed"));
+            return failure(error);
         }
+        return {};
     }
 }

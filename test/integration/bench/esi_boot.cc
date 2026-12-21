@@ -223,7 +223,13 @@ int main(int argc, char** argv)
     std::vector<std::string> xmls;
     if (filesystem::isDirectory(root))
     {
-        for (auto& file : filesystem::listFilesRecursive(root))
+        result<std::vector<std::string>> listed = filesystem::listFilesRecursive(root);
+        if (not listed)
+        {
+            std::cerr << "Cannot list " << root << ": " << listed.error().message() << std::endl;
+            return 2;
+        }
+        for (auto& file : *listed)
         {
             if (filesystem::extension(file) == ".xml") { xmls.push_back(file); }
         }

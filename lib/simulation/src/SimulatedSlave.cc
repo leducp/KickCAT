@@ -94,20 +94,16 @@ namespace kickcat::sim
     {
         std::string config_dir = filesystem::parent(config_path);
 
-        std::vector<uint8_t> raw_config;
-        try
+        result<std::vector<uint8_t>> raw_config = filesystem::readFile(config_path);
+        if (not raw_config)
         {
-            raw_config = filesystem::readFile(config_path);
-        }
-        catch (std::exception const& e)
-        {
-            throw std::runtime_error("Failed to open config file: " + config_path + ": " + e.what());
+            throw std::runtime_error("Failed to open config file: " + config_path + ": " + raw_config.error().message());
         }
 
         json config;
         try
         {
-            config = json::parse(raw_config);
+            config = json::parse(*raw_config);
         }
         catch (const json::parse_error& e)
         {
@@ -154,7 +150,12 @@ namespace kickcat::sim
             {
                 throw std::runtime_error("EEPROM file not found: " + eeprom_full_path);
             }
-            eeprom_image = filesystem::readFile(eeprom_full_path);
+            result<std::vector<uint8_t>> eeprom_file = filesystem::readFile(eeprom_full_path);
+            if (not eeprom_file)
+            {
+                throw std::runtime_error("Failed to read EEPROM file: " + eeprom_full_path + ": " + eeprom_file.error().message());
+            }
+            eeprom_image = std::move(*eeprom_file);
             sim.esc->loadEeprom(eeprom_image);
 
             if (config.contains("coe_xml"))

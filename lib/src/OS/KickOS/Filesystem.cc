@@ -1,14 +1,22 @@
-// KickOS filesystem backend: not implemented yet. Everything throws so the full library links for
-// KickOS; nothing on that target reads files today (EmulatedESC only needs it for the host-side
+// KickOS filesystem backend: not implemented yet. The predicates throw and everything else fails so the full
+// library links for KickOS; nothing on that target reads files today (EmulatedESC only needs it for the host-side
 // EEPROM loaders).
 #include "Error.h"
 #include "OS/Filesystem.h"
 
-// Throw-only placeholders: -Wmissing-noreturn is expected until a real backend lands.
+// Throwing predicates: -Wmissing-noreturn is expected until a real backend lands.
 #pragma GCC diagnostic ignored "-Wmissing-noreturn"
 
 namespace kickcat::filesystem
 {
+    namespace
+    {
+        unexpected<std::error_code> notImplemented()
+        {
+            return unexpected{std::make_error_code(std::errc::function_not_supported)};
+        }
+    }
+
     bool exists(std::string const&)
     {
         THROW_ERROR("filesystem::exists() not implemented on KickOS");
@@ -19,43 +27,43 @@ namespace kickcat::filesystem
         THROW_ERROR("filesystem::isDirectory() not implemented on KickOS");
     }
 
-    bool createDirectory(std::string const&)
+    result<void> createDirectory(std::string const&)
     {
-        THROW_ERROR("filesystem::createDirectory() not implemented on KickOS");
+        return notImplemented();
     }
 
-    bool removeFile(std::string const&)
+    result<void> removeFile(std::string const&)
     {
-        THROW_ERROR("filesystem::removeFile() not implemented on KickOS");
+        return notImplemented();
     }
 
-    bool removeDirectory(std::string const&)
+    result<void> removeDirectory(std::string const&)
     {
-        THROW_ERROR("filesystem::removeDirectory() not implemented on KickOS");
+        return notImplemented();
     }
 
-    std::vector<Entry> list(std::string const&)
+    result<std::vector<Entry>> list(std::string const&)
     {
-        THROW_ERROR("filesystem::list() not implemented on KickOS");
+        return notImplemented();
     }
 
-    std::vector<uint8_t> readFile(std::string const&)
+    result<std::vector<uint8_t>> readFile(std::string const&)
     {
-        THROW_ERROR("filesystem::readFile() not implemented on KickOS");
+        return notImplemented();
     }
 
-    void writeFile(std::string const&, void const*, std::size_t)
+    result<void> writeFile(std::string const&, void const*, std::size_t)
     {
-        THROW_ERROR("filesystem::writeFile() not implemented on KickOS");
+        return notImplemented();
     }
 
-    std::vector<uint8_t> readRegularFile(std::string const&)
+    result<std::vector<uint8_t>> readRegularFile(std::string const&)
     {
-        THROW_ERROR("filesystem::readRegularFile() not implemented on KickOS");
+        return notImplemented();
     }
 
-    void writeRegularFile(std::string const&, void const*, std::size_t)
+    result<void> writeRegularFile(std::string const&, void const*, std::size_t)
     {
-        THROW_ERROR("filesystem::writeRegularFile() not implemented on KickOS");
+        return notImplemented();
     }
 }

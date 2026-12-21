@@ -18,17 +18,18 @@ class DirectoryStorageTest : public testing::Test
 protected:
     void SetUp() override
     {
-        filesystem::createDirectory(DIR);
+        ASSERT_TRUE(filesystem::createDirectory(DIR));
         config_.directory = DIR;
     }
 
     void TearDown() override
     {
-        for (auto const& entry : filesystem::list(DIR))
+        std::vector<filesystem::Entry> entries = filesystem::list(DIR).value();
+        for (auto const& entry : entries)
         {
-            filesystem::removeFile(filesystem::join(DIR, entry.name));
+            EXPECT_TRUE(filesystem::removeFile(filesystem::join(DIR, entry.name)));
         }
-        filesystem::removeDirectory(DIR);
+        EXPECT_TRUE(filesystem::removeDirectory(DIR));
     }
 
     std::vector<uint8_t> readAll(FoE::AbstractReader& reader, uint32_t chunk)
@@ -76,7 +77,7 @@ TEST_F(DirectoryStorageTest, write_then_read)
         ASSERT_EQ(0, writer->write(file.data() + 60, 40));
         ASSERT_EQ(0, writer->commit());
     }
-    ASSERT_EQ(file, filesystem::readFile(filesystem::join(DIR, "fw.bin")));
+    ASSERT_EQ(file, filesystem::readFile(filesystem::join(DIR, "fw.bin")).value());
 
     auto [rc, reader] = storage.openRead("fw.bin", 0);
     ASSERT_EQ(0, rc);
@@ -102,7 +103,7 @@ TEST_F(DirectoryStorageTest, not_found)
     DirectoryStorage storage{config_};
     ASSERT_EQ(FoE::result::NOT_FOUND, std::get<0>(storage.openRead("missing", 0)));
     ASSERT_EQ(FoE::result::NOT_FOUND, std::get<0>(storage.openRead("sub", 0)));
-    filesystem::removeDirectory(filesystem::join(DIR, "sub"));
+    ASSERT_TRUE(filesystem::removeDirectory(filesystem::join(DIR, "sub")));
 }
 
 TEST_F(DirectoryStorageTest, names_outside_directory_are_rejected)
@@ -156,14 +157,14 @@ TEST_F(DirectoryStorageTest, concurrent_transfers)
     ASSERT_EQ(0, writer->write(data, sizeof(data)));
     ASSERT_EQ((std::vector<uint8_t>{1, 2, 3}), readAll(*reader, 8));
     ASSERT_EQ(0, writer->commit());
-    ASSERT_EQ((std::vector<uint8_t>{4, 5}), filesystem::readFile(filesystem::join(DIR, "b.bin")));
+    ASSERT_EQ((std::vector<uint8_t>{4, 5}), filesystem::readFile(filesystem::join(DIR, "b.bin")).value());
 }
 
 #ifndef _WIN32
 TEST_F(DirectoryStorageTest, links_never_reach_outside_files)
 {
     constexpr char const* OUTSIDE = "foe_storage_test_outside.bin";
-    filesystem::writeFile(OUTSIDE, std::string{"secret"});
+    ASSERT_TRUE(filesystem::writeFile(OUTSIDE, std::string{"secret"}));
     ASSERT_EQ(0, ::symlink((std::string{"../"} + OUTSIDE).c_str(), filesystem::join(DIR, "symlink.bin").c_str()));
     ASSERT_EQ(0, ::link(OUTSIDE, filesystem::join(DIR, "hardlink.bin").c_str()));
 
@@ -177,8 +178,8 @@ TEST_F(DirectoryStorageTest, links_never_reach_outside_files)
         EXPECT_EQ(0, std::get<0>(storage.openRead(name, 0))) << name;
     }
 
-    std::vector<uint8_t> kept = filesystem::readFile(OUTSIDE);
+    std::vector<uint8_t> kept = filesystem::readFile(OUTSIDE).value();
     EXPECT_EQ("secret", std::string(kept.begin(), kept.end()));
-    filesystem::removeFile(OUTSIDE);
+    ASSERT_TRUE(filesystem::removeFile(OUTSIDE));
 }
 #endif
