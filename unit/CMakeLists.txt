@@ -13,6 +13,7 @@ add_executable(kickcat_unit src/adler32_sum-t.cc
                             src/prints-t.cc
                             src/protocol-t.cc
                             src/redundancy-t.cc
+                            src/result-t.cc
                             src/Ring-t.cc
                             src/SBufQueue-t.cc
                             src/SIIParser-t.cc
