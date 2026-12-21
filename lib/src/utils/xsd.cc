@@ -1,6 +1,6 @@
 #include <limits>
-#include <stdexcept>
 #include <string>
+#include <system_error>
 
 #include "kickcat/utils/xsd.h"
 
@@ -8,6 +8,11 @@ namespace kickcat::xsd
 {
     namespace
     {
+        unexpected<std::error_code> fault(std::errc code)
+        {
+            return unexpected{std::make_error_code(code)};
+        }
+
         bool isSpace(char c)
         {
             return (c == ' ') or (c == '\t') or (c == '\n') or (c == '\r');
@@ -50,10 +55,9 @@ namespace kickcat::xsd
         return text;
     }
 
-    int64_t parseHexDec(std::string_view raw)
+    result<int64_t> parseHexDec(std::string_view raw)
     {
         std::string_view text = trim(raw);
-        std::string const quoted = "'" + std::string{text} + "'";
 
         std::string_view digits = text;
         int base = 10;
@@ -70,7 +74,7 @@ namespace kickcat::xsd
         }
         if (digits.empty())
         {
-            throw std::invalid_argument("invalid numeric value " + quoted);
+            return fault(std::errc::invalid_argument);
         }
 
         constexpr uint64_t MAX = std::numeric_limits<uint64_t>::max();
@@ -80,11 +84,11 @@ namespace kickcat::xsd
             int digit = digitValue(c, base);
             if (digit < 0)
             {
-                throw std::invalid_argument("invalid numeric value " + quoted);
+                return fault(std::errc::invalid_argument);
             }
             if (value > (MAX - static_cast<uint64_t>(digit)) / static_cast<uint64_t>(base))
             {
-                throw std::invalid_argument("numeric value " + quoted + " is out of range for 64 bits");
+                return fault(std::errc::result_out_of_range);
             }
             value = value * static_cast<uint64_t>(base) + static_cast<uint64_t>(digit);
         }
@@ -96,12 +100,12 @@ namespace kickcat::xsd
         constexpr uint64_t MIN_MAGNITUDE = uint64_t{1} << 63;
         if (value > MIN_MAGNITUDE)
         {
-            throw std::invalid_argument("numeric value " + quoted + " is out of range for 64 bits");
+            return fault(std::errc::result_out_of_range);
         }
         return static_cast<int64_t>(0 - value);
     }
 
-    bool parseBoolean(std::string_view raw)
+    result<bool> parseBoolean(std::string_view raw)
     {
         std::string_view text = trim(raw);
         if ((text == "1") or (text == "true"))
@@ -112,10 +116,10 @@ namespace kickcat::xsd
         {
             return false;
         }
-        throw std::invalid_argument("invalid xs:boolean '" + std::string{text} + "'");
+        return fault(std::errc::invalid_argument);
     }
 
-    std::vector<uint8_t> parseHexBinary(std::string_view text)
+    result<std::vector<uint8_t>> parseHexBinary(std::string_view text)
     {
         std::string field;
         field.reserve(text.size());
@@ -128,7 +132,7 @@ namespace kickcat::xsd
         }
         if (field.size() % 2 != 0)
         {
-            throw std::invalid_argument("hexBinary has odd length (" + std::to_string(field.size()) + " chars)");
+            return fault(std::errc::invalid_argument);
         }
 
         std::vector<uint8_t> data;
@@ -139,7 +143,7 @@ namespace kickcat::xsd
             int low  = digitValue(field[i + 1], 16);
             if ((high < 0) or (low < 0))
             {
-                throw std::invalid_argument("hexBinary contains non-hex pair '" + field.substr(i, 2) + "' at byte " + std::to_string(i / 2));
+                return fault(std::errc::invalid_argument);
             }
             data.push_back(static_cast<uint8_t>((high << 4) | low));
         }
