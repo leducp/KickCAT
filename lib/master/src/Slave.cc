@@ -130,11 +130,12 @@ namespace kickcat
 
     uint8_t Slave::activePorts()
     {
+        // A port whose loop is closed (ESC DL control 0x0101) exchanges no frame even with a link up.
         uint8_t active = 0;
-        if (dl_status.PL_port0) { active |= PORT0; }
-        if (dl_status.PL_port1) { active |= PORT1; }
-        if (dl_status.PL_port2) { active |= PORT2; }
-        if (dl_status.PL_port3) { active |= PORT3; }
+        if (dl_status.PL_port0 and (not dl_status.LOOP_port0)) { active |= PORT0; }
+        if (dl_status.PL_port1 and (not dl_status.LOOP_port1)) { active |= PORT1; }
+        if (dl_status.PL_port2 and (not dl_status.LOOP_port2)) { active |= PORT2; }
+        if (dl_status.PL_port3 and (not dl_status.LOOP_port3)) { active |= PORT3; }
         return active;
     }
 

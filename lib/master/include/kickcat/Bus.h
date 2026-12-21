@@ -281,7 +281,9 @@ namespace kickcat
 
         // DC helpers
         void fetchReceivedTimes();
-        void computePropagationDelay(nanoseconds master_time); // Master time (ref point is EtherCAT epoch, NOT UNIX epoch)
+        void computePropagationDelay(nanoseconds master_time, std::size_t measured); // Master time (ref point is EtherCAT epoch, NOT UNIX epoch), slaves from measured on keep a delay of 0
+        nanoseconds latchReceivedTimes(); // master time sampled right before the latch
+        nanoseconds latchOnOpenedRing();
         void applyMasterTime();
 
         std::shared_ptr<AbstractLink> link_;
