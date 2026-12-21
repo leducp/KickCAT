@@ -252,10 +252,14 @@ repeating that validation at runtime (see [From XML to bytes](device-description
 ### Files: the storage interface
 
 FoE accesses files through `FoE::AbstractStorage`. The `openRead` and `openWrite`
-calls take a file name and password. They return an error code and a reader or
-writer. The writer receives one packet at a time. The handler calls `commit` after
-the last packet. If the writer is destroyed before commit, it must discard the
-incomplete data.
+calls take a file name and password. They return a `kickcat::result` holding a
+reader or writer, or the error. The reader fills one packet at a time and returns
+the bytes it put in; fewer than the packet holds ends the file. The writer receives
+one packet at a time. The handler calls `commit` after the last packet. If the
+writer is destroyed before commit, it must discard the incomplete data.
+
+An error of the FoE category, such as `FoE::result::NOT_FOUND`, is sent to the
+master as is. Any other error is sent as `NOT_DEFINED`.
 
 Firmware can store files in flash. The simulator uses a host directory. Both use the
 same FoE handlers. FoE is experimental on the master and slave (see

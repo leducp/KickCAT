@@ -37,12 +37,12 @@ namespace
                 --storage_.open;
             }
 
-            uint32_t read(uint8_t* buffer, uint32_t capacity, uint32_t& size) override
+            kickcat::result<uint32_t> read(uint8_t* buffer, uint32_t capacity) override
             {
-                size = std::min<uint32_t>(capacity, static_cast<uint32_t>(content_.size() - offset_));
+                uint32_t size = std::min<uint32_t>(capacity, static_cast<uint32_t>(content_.size() - offset_));
                 std::copy_n(content_.data() + offset_, size, buffer);
                 offset_ += size;
-                return 0;
+                return size;
             }
 
         private:
@@ -70,22 +70,22 @@ namespace
                 }
             }
 
-            uint32_t write(uint8_t const* data, uint32_t size) override
+            [[nodiscard]] kickcat::result<void> write(uint8_t const* data, uint32_t size) override
             {
                 content_.insert(content_.end(), data, data + size);
-                return 0;
+                return {};
             }
 
-            uint32_t commit() override
+            [[nodiscard]] kickcat::result<void> commit() override
             {
-                if (storage_.commit_error != 0)
+                if (storage_.commit_error)
                 {
-                    return storage_.commit_error;
+                    return kickcat::unexpected(storage_.commit_error);
                 }
                 storage_.files[name_] = content_;
                 committed_ = true;
                 ++storage_.commits;
-                return 0;
+                return {};
             }
 
         private:
@@ -95,32 +95,32 @@ namespace
             bool committed_{false};
         };
 
-        std::tuple<uint32_t, std::unique_ptr<FoE::AbstractReader>> openRead(std::string_view name, uint32_t password) override
+        kickcat::result<std::unique_ptr<FoE::AbstractReader>> openRead(std::string_view name, uint32_t password) override
         {
             if (password != expected_password)
             {
-                return {FoE::result::NO_RIGHTS, nullptr};
+                return kickcat::unexpected(FoE::result::NO_RIGHTS);
             }
             auto it = files.find(std::string{name});
             if (it == files.end())
             {
-                return {FoE::result::NOT_FOUND, nullptr};
+                return kickcat::unexpected(FoE::result::NOT_FOUND);
             }
-            return {0, std::make_unique<Reader>(*this, it->second)};
+            return std::make_unique<Reader>(*this, it->second);
         }
 
-        std::tuple<uint32_t, std::unique_ptr<FoE::AbstractWriter>> openWrite(std::string_view name, uint32_t password) override
+        kickcat::result<std::unique_ptr<FoE::AbstractWriter>> openWrite(std::string_view name, uint32_t password) override
         {
             if (password != expected_password)
             {
-                return {FoE::result::NO_RIGHTS, nullptr};
+                return kickcat::unexpected(FoE::result::NO_RIGHTS);
             }
-            return {0, std::make_unique<Writer>(*this, std::string{name})};
+            return std::make_unique<Writer>(*this, std::string{name});
         }
 
         std::map<std::string, std::vector<uint8_t>> files;
         uint32_t expected_password{0};
-        uint32_t commit_error{0};
+        std::error_code commit_error;
         int open{0};        // readers and writers alive
         int commits{0};
         int discarded{0};   // writers released without a successful commit
@@ -305,6 +305,17 @@ TEST_F(FoE_Response, write_commit_failure)
     run(foe);
 
     ASSERT_EQ(FoE::result::DISK_FULL, foe->status());
+    ASSERT_EQ(0, storage.files.count("fw.bin"));
+}
+
+TEST_F(FoE_Response, error_outside_the_FoE_category)
+{
+    storage.commit_error = std::make_error_code(std::errc::io_error);
+
+    auto foe = master.createFoEWrite("fw.bin", 0, pattern(3));
+    run(foe);
+
+    ASSERT_EQ(FoE::result::NOT_DEFINED, foe->status());
     ASSERT_EQ(0, storage.files.count("fw.bin"));
 }
 

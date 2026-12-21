@@ -114,23 +114,23 @@ namespace kickcat::mailbox::response
         {
             case FoE::opcode::READ:
             {
-                auto [rc, reader] = storage_.openRead(name, value);
-                if (rc != 0)
+                auto reader = storage_.openRead(name, value);
+                if (not reader)
                 {
-                    return fail(rc);
+                    return fail(reader.error());
                 }
-                reader_ = std::move(reader);
+                reader_ = std::move(*reader);
                 packet_ = 0;
                 return sendData();
             }
             case FoE::opcode::WRITE:
             {
-                auto [rc, writer] = storage_.openWrite(name, value);
-                if (rc != 0)
+                auto writer = storage_.openWrite(name, value);
+                if (not writer)
                 {
-                    return fail(rc);
+                    return fail(writer.error());
                 }
-                writer_ = std::move(writer);
+                writer_ = std::move(*writer);
                 packet_ = 0;
                 reply(createPDU(FoE::opcode::ACK, 0, 0));
                 return ProcessingResult::FINALIZE_AND_KEEP;
@@ -182,10 +182,10 @@ namespace kickcat::mailbox::response
             return fail(FoE::result::PACKET_NUMBER_WRONG);
         }
 
-        uint32_t rc = writer_->write(payload, payload_size);
-        if (rc != 0)
+        auto written = writer_->write(payload, payload_size);
+        if (not written)
         {
-            return fail(rc);
+            return fail(written.error());
         }
         packet_ = value;
 
@@ -195,11 +195,11 @@ namespace kickcat::mailbox::response
             return ProcessingResult::FINALIZE_AND_KEEP;
         }
 
-        rc = writer_->commit();
+        auto committed = writer_->commit();
         endTransfer();
-        if (rc != 0)
+        if (not committed)
         {
-            return fail(rc);
+            return fail(committed.error());
         }
         reply(createPDU(FoE::opcode::ACK, packet_, 0));
         return ProcessingResult::FINALIZE;
@@ -209,25 +209,30 @@ namespace kickcat::mailbox::response
     ProcessingResult FoEMessage::sendData()
     {
         auto pdu = createPDU(FoE::opcode::DATA, packet_ + 1, 0);
-        uint32_t size = 0;
         uint32_t const capacity = static_cast<uint32_t>(replySize() - FoE::OVERHEAD);
-        uint32_t rc = reader_->read(pdu.data() + FoE::OVERHEAD, capacity, size);
-        if (rc != 0)
+        auto size = reader_->read(pdu.data() + FoE::OVERHEAD, capacity);
+        if (not size)
         {
-            return fail(rc);
+            return fail(size.error());
         }
 
         ++packet_;
-        last_ = (size < capacity);
-        pointData<mailbox::Header>(pdu.data())->len = static_cast<uint16_t>(sizeof(FoE::Header) + size);
+        last_ = (*size < capacity);
+        pointData<mailbox::Header>(pdu.data())->len = static_cast<uint16_t>(sizeof(FoE::Header) + *size);
 
         reply(std::move(pdu));
         return ProcessingResult::FINALIZE_AND_KEEP;
     }
 
 
-    ProcessingResult FoEMessage::fail(uint32_t code)
+    ProcessingResult FoEMessage::fail(std::error_code const& error)
     {
+        uint32_t code = FoE::result::NOT_DEFINED;
+        if (error.category() == FoE::category())
+        {
+            code = static_cast<uint32_t>(error.value());
+        }
+
         endTransfer();
         reply(createPDU(FoE::opcode::ERR, code, 0));
         return ProcessingResult::FINALIZE;

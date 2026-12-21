@@ -26,7 +26,7 @@ namespace kickcat::mailbox::response
         ProcessingResult sendData();
 
         /// Abort the current transfer, if any, and send an FoE error to the master
-        ProcessingResult fail(uint32_t code);
+        ProcessingResult fail(std::error_code const& error);
         void endTransfer();
 
         std::vector<uint8_t> createPDU(uint8_t opcode, uint32_t value, uint16_t payload_size);

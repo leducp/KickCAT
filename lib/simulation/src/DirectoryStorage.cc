@@ -18,12 +18,12 @@ namespace kickcat::sim
             {
             }
 
-            uint32_t read(uint8_t* buffer, uint32_t capacity, uint32_t& size) override
+            kickcat::result<uint32_t> read(uint8_t* buffer, uint32_t capacity) override
             {
-                size = static_cast<uint32_t>(std::min<std::size_t>(capacity, content_.size() - offset_));
+                uint32_t size = static_cast<uint32_t>(std::min<std::size_t>(capacity, content_.size() - offset_));
                 std::copy_n(content_.data() + offset_, size, buffer);   // memcpy is undefined on an empty file
                 offset_ += size;
-                return 0;
+                return size;
             }
 
         private:
@@ -40,25 +40,25 @@ namespace kickcat::sim
             {
             }
 
-            uint32_t write(uint8_t const* data, uint32_t size) override
+            [[nodiscard]] kickcat::result<void> write(uint8_t const* data, uint32_t size) override
             {
                 if ((content_.size() + size) > max_size_)
                 {
-                    return FoE::result::DISK_FULL;
+                    return unexpected(FoE::result::DISK_FULL);
                 }
                 content_.insert(content_.end(), data, data + size);
-                return 0;
+                return {};
             }
 
-            uint32_t commit() override
+            [[nodiscard]] kickcat::result<void> commit() override
             {
                 // The name comes from the network: a link planted in the directory shall not make the simulator
                 // (possibly privileged) write anything outside of it
                 if (not filesystem::writeRegularFile(path_, content_.data(), content_.size()))
                 {
-                    return FoE::result::ACCESS_DENIED;
+                    return unexpected(FoE::result::ACCESS_DENIED);
                 }
-                return 0;
+                return {};
             }
 
         private:
@@ -75,16 +75,16 @@ namespace kickcat::sim
     }
 
 
-    std::tuple<uint32_t, std::string> DirectoryStorage::resolve(std::string_view name, uint32_t password) const
+    kickcat::result<std::string> DirectoryStorage::resolve(std::string_view name, uint32_t password) const
     {
         if ((config_.password != 0) and (password != config_.password))
         {
-            return {FoE::result::NO_RIGHTS, ""};
+            return unexpected(FoE::result::NO_RIGHTS);
         }
 
         if (name.empty() or (name == ".") or (name == ".."))
         {
-            return {FoE::result::ACCESS_DENIED, ""};
+            return unexpected(FoE::result::ACCESS_DENIED);
         }
 
         for (char c : name)
@@ -92,50 +92,50 @@ namespace kickcat::sim
             unsigned char u = static_cast<unsigned char>(c);
             if ((c == '/') or (c == '\\') or (c == ':') or (u < 0x20) or (u == 0x7F))
             {
-                return {FoE::result::ACCESS_DENIED, ""};
+                return unexpected(FoE::result::ACCESS_DENIED);
             }
         }
 
-        return {0, filesystem::join(config_.directory, std::string{name})};
+        return filesystem::join(config_.directory, std::string{name});
     }
 
 
-    std::tuple<uint32_t, std::unique_ptr<FoE::AbstractReader>> DirectoryStorage::openRead(std::string_view name, uint32_t password)
+    kickcat::result<std::unique_ptr<FoE::AbstractReader>> DirectoryStorage::openRead(std::string_view name, uint32_t password)
     {
-        auto [rc, path] = resolve(name, password);
-        if (rc != 0)
+        auto path = resolve(name, password);
+        if (not path)
         {
-            return {rc, nullptr};
+            return unexpected(path.error());
         }
 
-        if ((not filesystem::exists(path)) or filesystem::isDirectory(path))
+        if ((not filesystem::exists(*path)) or filesystem::isDirectory(*path))
         {
-            return {FoE::result::NOT_FOUND, nullptr};
+            return unexpected(FoE::result::NOT_FOUND);
         }
 
         // Same as for a write: never follow a link planted in the directory
-        result<std::vector<uint8_t>> content = filesystem::readRegularFile(path);
+        result<std::vector<uint8_t>> content = filesystem::readRegularFile(*path);
         if (not content)
         {
-            return {FoE::result::ACCESS_DENIED, nullptr};
+            return unexpected(FoE::result::ACCESS_DENIED);
         }
-        return {0, std::make_unique<Reader>(std::move(*content))};
+        return std::make_unique<Reader>(std::move(*content));
     }
 
 
-    std::tuple<uint32_t, std::unique_ptr<FoE::AbstractWriter>> DirectoryStorage::openWrite(std::string_view name, uint32_t password)
+    kickcat::result<std::unique_ptr<FoE::AbstractWriter>> DirectoryStorage::openWrite(std::string_view name, uint32_t password)
     {
-        auto [rc, path] = resolve(name, password);
-        if (rc != 0)
+        auto path = resolve(name, password);
+        if (not path)
         {
-            return {rc, nullptr};
+            return unexpected(path.error());
         }
 
         if (config_.read_only)
         {
-            return {FoE::result::ACCESS_DENIED, nullptr};
+            return unexpected(FoE::result::ACCESS_DENIED);
         }
 
-        return {0, std::make_unique<Writer>(std::move(path), config_.max_size)};
+        return std::make_unique<Writer>(std::move(*path), config_.max_size);
     }
 }
