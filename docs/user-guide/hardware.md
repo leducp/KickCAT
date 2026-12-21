@@ -180,6 +180,17 @@ The NuttX slave examples are built with the automated build script:
 ./scripts/build_slave_bin.sh <board-name> <nuttx-src-path> [build-name]
 ```
 
+The firmware targets NuttX 12.12.0 (`nuttx-12.12.0` tag of both `nuttx` and `nuttx-apps`). Some boards need fixes that
+are not in that release. They live as patches in the board's `nuttx/patches/` directory. The script applies them to
+the NuttX tree for the export and reverts them afterwards. A patch the tree already contains is left as is. It stops
+if a patch does not apply, which means the tree is not 12.12.0 or has local changes.
+
+The XMC4800 patches:
+
+- Hand the MDIO pin to the EtherCAT controller.
+- Drive the PHY configuration straps while the PHYs leave reset. Without this, the Relax kit Phy board V1 (BCM5241)
+  can come up with auto-negotiation off and an inverted link signal.
+
 Examples:
 
 ```bash

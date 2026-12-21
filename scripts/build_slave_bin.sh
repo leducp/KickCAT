@@ -57,6 +57,35 @@ mkdir -p "$build_dir"
 step "Configuring NuttX"
 make -C "$nuttx_src" distclean || true
 
+# Board patches are reverted after the export so the NuttX tree, and the CI cache of it, stays pristine.
+# The ceiling stops git from using an enclosing repository, where it silently skips the patched paths.
+applied_patches=()
+nuttx_git() {
+    GIT_CEILING_DIRECTORIES="$(dirname "$nuttx_src")" git -C "$nuttx_src" "$@"
+}
+revert_patches() {
+    local i
+    for (( i=${#applied_patches[@]}-1; i>=0; i-- )); do
+        nuttx_git apply --reverse "${applied_patches[i]}"
+        info "NuttX patch reverted: $(basename "${applied_patches[i]}")"
+    done
+    applied_patches=()
+}
+trap revert_patches EXIT
+
+patch_dir="$(dirname "$(dirname "$DEFCONFIG_SRC")")/patches"
+shopt -s nullglob
+for patch in "$patch_dir"/*.patch; do
+    if nuttx_git apply --reverse --check "$patch" 2>/dev/null; then
+        info "NuttX patch already applied: $(basename "$patch")"
+    else
+        nuttx_git apply "$patch"
+        applied_patches+=("$patch")
+        success "NuttX patch applied: $(basename "$patch")"
+    fi
+done
+shopt -u nullglob
+
 NUTTX_CONFIG_PATH="$nuttx_src/boards/${BOARD_PATH}/configs/${CONFIG_NAME}"
 mkdir -p "$NUTTX_CONFIG_PATH"
 cp "$DEFCONFIG_SRC" "$NUTTX_CONFIG_PATH/defconfig"
@@ -74,6 +103,7 @@ tar xf "$nuttx_src"/nuttx-export-*.tar.gz \
     --strip-components=1 \
     -C "${build_dir}/nuttx-export"
 success "NuttX exported."
+revert_patches
 
 step "Building KickCAT slave for $BOARD"
 cmake \
