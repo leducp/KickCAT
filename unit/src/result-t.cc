@@ -69,7 +69,7 @@ namespace
     {
         if (input < 0)
         {
-            return unexpected{Error::bad_frame};
+            return kickcat::unexpected{Error::bad_frame};
         }
         return std::to_string(input);
     }
@@ -96,7 +96,7 @@ TEST(Result, default_constructed_holds_a_value)
 
 TEST(Result, error)
 {
-    result<int> r = unexpected{make_error_code(Error::timeout)};
+    result<int> r = kickcat::unexpected{make_error_code(Error::timeout)};
 
     ASSERT_FALSE(r.has_value());
     ASSERT_FALSE(static_cast<bool>(r));
@@ -108,7 +108,7 @@ TEST(Result, error)
 
 TEST(Result, error_from_domain_enum)
 {
-    result<int> r = unexpected{Error::bad_frame};
+    result<int> r = kickcat::unexpected{Error::bad_frame};
 
     ASSERT_FALSE(r.has_value());
     ASSERT_EQ(r.error(), Error::bad_frame);
@@ -131,7 +131,7 @@ TEST(Result, returned_from_function)
 
 TEST(Result, value_throws_on_error)
 {
-    result<int> r = unexpected{Error::timeout};
+    result<int> r = kickcat::unexpected{Error::timeout};
 
     try
     {
@@ -148,7 +148,7 @@ TEST(Result, value_throws_on_error)
 
 TEST(Result, rvalue_value_throws_with_the_error)
 {
-    result<int, std::string> r = unexpected{std::string{"lost"}};
+    result<int, std::string> r = kickcat::unexpected{std::string{"lost"}};
 
     try
     {
@@ -181,7 +181,7 @@ TEST(Result, arrow_and_mutation)
 TEST(Result, copy_keeps_state)
 {
     result<int> value = 3;
-    result<int> error = unexpected{Error::timeout};
+    result<int> error = kickcat::unexpected{Error::timeout};
 
     result<int> value_copy = value;
     result<int> error_copy = error;
@@ -205,13 +205,13 @@ TEST(Result, move_only_value)
     std::unique_ptr<int> q = std::move(other).value_or(nullptr);
     ASSERT_EQ(6, *q);
 
-    result<std::unique_ptr<int>> ko = unexpected{Error::timeout};
+    result<std::unique_ptr<int>> ko = kickcat::unexpected{Error::timeout};
     ASSERT_EQ(nullptr, std::move(ko).value_or(nullptr));
 }
 
 TEST(Result, rvalue_value_or_returns_the_fallback)
 {
-    result<std::string> ko = unexpected{Error::timeout};
+    result<std::string> ko = kickcat::unexpected{Error::timeout};
 
     ASSERT_EQ("fallback", std::move(ko).value_or(std::string{"fallback"}));
 }
@@ -219,7 +219,7 @@ TEST(Result, rvalue_value_or_returns_the_fallback)
 TEST(Result, value_and_error_of_the_same_type)
 {
     result<int, int> value = 3;
-    result<int, int> error = unexpected{4};
+    result<int, int> error = kickcat::unexpected{4};
 
     ASSERT_TRUE(value);
     ASSERT_EQ(3, *value);
@@ -229,7 +229,7 @@ TEST(Result, value_and_error_of_the_same_type)
 
 TEST(Result, custom_error_type)
 {
-    result<int, Error> r = unexpected{Error::bad_frame};
+    result<int, Error> r = kickcat::unexpected{Error::bad_frame};
 
     ASSERT_FALSE(r);
     ASSERT_EQ(Error::bad_frame, r.error());
@@ -237,7 +237,7 @@ TEST(Result, custom_error_type)
 
 TEST(Result, error_can_be_moved_out)
 {
-    result<int, std::unique_ptr<int>> r = unexpected{std::make_unique<int>(8)};
+    result<int, std::unique_ptr<int>> r = kickcat::unexpected{std::make_unique<int>(8)};
 
     std::unique_ptr<int> e = std::move(r).error();
     ASSERT_EQ(8, *e);
@@ -256,7 +256,7 @@ TEST(Result, void_value)
 
 TEST(Result, void_error)
 {
-    result<void> r = unexpected{Error::timeout};
+    result<void> r = kickcat::unexpected{Error::timeout};
 
     ASSERT_FALSE(r.has_value());
     ASSERT_FALSE(static_cast<bool>(r));
