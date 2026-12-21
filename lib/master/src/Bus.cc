@@ -55,7 +55,6 @@ namespace kickcat
         catch (std::exception const& e)
         {
             bus_error("detectSlaves failed: %s\n", e.what());
-            return 0;
         }
         slaves_.resize(wkc);
         bus_info("%zu slave detected on the network\n", slaves_.size());
@@ -1614,15 +1613,17 @@ namespace kickcat
     }
 
 
-    int32_t waitForSlaves(Bus& bus, int32_t expected, nanoseconds timeout, nanoseconds period)
+    result<void> waitForSlaves(Bus& bus, int32_t expected, nanoseconds timeout, nanoseconds period)
     {
         nanoseconds const start = now();
-        int32_t detected = bus.detectSlaves();
-        while (detected != expected and elapsed_time(start) <= timeout)
+        while (bus.detectSlaves() != expected)
         {
+            if (elapsed_time(start) > timeout)
+            {
+                return unexpected{std::make_error_code(std::errc::timed_out)};
+            }
             sleep(period);
-            detected = bus.detectSlaves();
         }
-        return detected;
+        return {};
     }
 }

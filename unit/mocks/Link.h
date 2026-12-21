@@ -2,6 +2,7 @@
 #define KICKCAT_MOCK_LINK_H
 
 #include <queue>
+#include <stdexcept>
 #include <vector>
 #include <cstring>
 #include <gtest/gtest.h>
@@ -25,14 +26,24 @@ namespace kickcat
 
         void handleWriteThenRead(Command expected_command, uint16_t wkc = 1)
         {
-            wtr_responses_.push({expected_command, wkc});
+            wtr_responses_.push({expected_command, wkc, false});
+        }
+
+        // The next writeThenRead fails as a lost link would.
+        void handleWriteThenReadError()
+        {
+            wtr_responses_.push({Command::NOP, 0, true});
         }
 
         void writeThenRead(Frame& frame) override
         {
             ASSERT_FALSE(wtr_responses_.empty()) << "MockLink: no writeThenRead response queued";
-            auto [expected_command, wkc] = wtr_responses_.front();
+            auto [expected_command, wkc, fail] = wtr_responses_.front();
             wtr_responses_.pop();
+            if (fail)
+            {
+                throw std::runtime_error("MockLink: link error");
+            }
 
             frame.finalize();
 
@@ -154,6 +165,7 @@ namespace kickcat
         {
             Command expected_command{};
             uint16_t wkc{};
+            bool fail{};
         };
         std::queue<WtrResponse> wtr_responses_;
     };
