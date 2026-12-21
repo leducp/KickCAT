@@ -295,6 +295,157 @@ namespace
         std::shared_ptr<Link> link_;
         std::unique_ptr<Bus> bus_;
     };
+
+    // Ring slave as wired in the emulator: the port towards the nominal NIC and the one towards the redundancy NIC.
+    struct RingHop
+    {
+        size_t  node;
+        uint8_t entry;
+        uint8_t exit;
+    };
+
+    // Redundant ring over two PhysicalSockets, broken at each link of the ring path in turn.
+    class DcRingCutTest : public testing::Test
+    {
+    protected:
+        void build(size_t count)
+        {
+            resetMockClock();
+            escs_ = makeSlaves(count);
+            for (auto& esc : escs_)
+            {
+                esc->loadEeprom(minimalEeprom());
+                esc->setForwardingDelay(100ns);
+            }
+            net_ = std::make_unique<EmulatedNetwork>(pointers(escs_));
+        }
+
+        void start(std::vector<RingHop> const& ring)
+        {
+            ring_ = ring;
+            net_->setInjection(ring_.front().node, ring_.front().entry);
+
+            socket_nominal_    = std::make_shared<PhysicalSocket>(*net_, NIC::NOMINAL);
+            socket_redundancy_ = std::make_shared<PhysicalSocket>(*net_, NIC::REDUNDANCY);
+            socket_nominal_->setPeer(socket_redundancy_.get());
+            socket_redundancy_->setPeer(socket_nominal_.get());
+            link_ = std::make_shared<Link>(socket_nominal_, socket_redundancy_, [](){});
+            bus_ = std::make_unique<Bus>(link_);
+            bus_->configureWaitLatency(0ns, 0ns);
+            // Measured with the ring opened at the tail, as a line: the receive times are round trips.
+            bus_->init();
+            bus_->fetchReceivedTimes();
+            topology_ = getTopology(bus_->slaves()).value();
+
+            net_->setRedundancyInjection(ring_.back().node, ring_.back().exit);
+        }
+
+        uint16_t addressOf(size_t node)
+        {
+            uint16_t address = 0;
+            escs_[node]->read(reg::STATION_ADDR, &address, sizeof(address));
+            return address;
+        }
+
+        // Cut 0 is the cable from the nominal NIC, cut ring size the one to the redundancy NIC.
+        void setCut(size_t cut, bool broken)
+        {
+            if (cut == 0)
+            {
+                if (broken)
+                {
+                    net_->setInjection(EmulatedNetwork::NO_NODE, 0);
+                }
+                else
+                {
+                    net_->setInjection(ring_.front().node, ring_.front().entry);
+                }
+                socket_nominal_->cut_to_master = broken;
+            }
+            else if (cut == ring_.size())
+            {
+                if (broken)
+                {
+                    net_->setRedundancyInjection(EmulatedNetwork::NO_NODE, 0);
+                }
+                else
+                {
+                    net_->setRedundancyInjection(ring_.back().node, ring_.back().exit);
+                }
+                socket_redundancy_->cut_to_master = broken;
+            }
+            else
+            {
+                net_->setLinkState(ring_[cut - 1].node, ring_[cut].node, not broken);
+            }
+        }
+
+        // Index in the bus of the first slave fed by the redundancy NIC once ring link `cut` is broken.
+        std::size_t firstRedundancySlave(size_t cut)
+        {
+            auto const& slaves = bus_->slaves();
+            if (cut == ring_.size())
+            {
+                return slaves.size();
+            }
+            std::size_t i = 0;
+            while (slaves[i].address != addressOf(ring_[cut].node))
+            {
+                ++i;
+            }
+            return i;
+        }
+
+        // On a broken ring each copy comes back on the NIC it was sent on; a copy that never comes back counts 0.
+        uint16_t frmwWkc(PhysicalSocket& socket, MAC const& src)
+        {
+            Frame frame;
+            frame.addDatagram(0, Command::FRMW, createAddress(addressOf(ring_.front().node), reg::DC_SYSTEM_TIME),
+                              nullptr, 8);
+            writeFrame(socket, frame, src);
+            if (readFrame(socket, frame) <= 0)
+            {
+                return 0;
+            }
+            auto [header, data, wkc] = frame.nextDatagram();
+            return wkc;
+        }
+
+        // Every DC slave is counted by exactly one copy, and the counts locate the true cut.
+        void expectEveryCutLocated()
+        {
+            RingCutLocator const locator(bus_->slaves(), topology_,
+                                         SlavePort{addressOf(ring_.front().node), ring_.front().entry},
+                                         SlavePort{addressOf(ring_.back().node), ring_.back().exit});
+            for (size_t cut = 0; cut <= ring_.size(); ++cut)
+            {
+                setCut(cut, true);
+                uint16_t const nominal = frmwWkc(*socket_nominal_, PRIMARY_IF_MAC);
+                uint16_t const redundancy = frmwWkc(*socket_redundancy_, SECONDARY_IF_MAC);
+                uint32_t counted = 0;
+                for (auto const& slave : bus_->slaves())
+                {
+                    if (slave.isDCSupport())
+                    {
+                        counted += 1;
+                    }
+                }
+                EXPECT_EQ(counted, static_cast<uint32_t>(nominal + redundancy)) << "cut " << cut;
+
+                EXPECT_EQ(firstRedundancySlave(cut), locator.locate(nominal, redundancy).value()) << "cut " << cut;
+                setCut(cut, false);
+            }
+        }
+
+        std::vector<std::unique_ptr<EmulatedESC>> escs_;
+        std::unique_ptr<EmulatedNetwork> net_;
+        std::shared_ptr<PhysicalSocket> socket_nominal_;
+        std::shared_ptr<PhysicalSocket> socket_redundancy_;
+        std::shared_ptr<Link> link_;
+        std::unique_ptr<Bus> bus_;
+        std::vector<RingHop> ring_;
+        std::unordered_map<uint16_t, TopologyLink> topology_;
+    };
 }
 
 
@@ -954,6 +1105,60 @@ TEST_F(DcRingTest, topology_of_a_closed_ring)
         EXPECT_EQ(0, link.entry_port) << "slave " << address;
         EXPECT_FALSE(link.ambiguous) << "slave " << address;
     }
+}
+
+
+TEST_F(DcRingCutTest, locate_every_cut_of_a_plain_ring)
+{
+    build(5);
+    start({{0, 0, 1}, {1, 0, 1}, {2, 0, 1}, {3, 0, 1}, {4, 0, 1}});
+    expectEveryCutLocated();
+}
+
+
+// The ring goes back to the redundancy NIC through port 3 of the tail: that port exists on the ESC.
+TEST_F(DcRingCutTest, locate_every_cut_of_a_ring_closing_on_port_3)
+{
+    build(4);
+    net_->connect(0, 1, 1, 0);
+    net_->connect(1, 1, 2, 0);
+    net_->connect(2, 1, 3, 0);
+    start({{0, 0, 1}, {1, 0, 1}, {2, 0, 1}, {3, 0, 3}});
+    expectEveryCutLocated();
+}
+
+
+// H.p1 -> J1.p0, J1.p3 -> B1 -> B2, J1.p1 -> J2.p0, J2.p3 -> L, J2.p1 -> X.p1 (X reversed), X.p0 -> Y, J2.p2 -> T.p0,
+// T.p1 -> redundancy NIC. A cut moves whole branches to one side. The junctions have no DC: the FRMW skips them.
+TEST_F(DcRingCutTest, locate_every_cut_of_a_ring_with_junctions)
+{
+    build(9);   // nodes: 0 H, 1 J1, 2 B1, 3 B2, 4 J2, 5 L, 6 Y, 7 X, 8 T
+    for (size_t junction : {1, 4})
+    {
+        uint16_t features = 0;
+        escs_[junction]->read(reg::ESC_FEATURES, &features, sizeof(features));
+        features = static_cast<uint16_t>(features & ~ESC::feature::DC_AVAILABLE);
+        escs_[junction]->write(reg::ESC_FEATURES, &features, sizeof(features));
+    }
+    net_->connect(0, 1, 1, 0);
+    net_->connect(1, 3, 2, 0);
+    net_->connect(2, 1, 3, 0);
+    net_->connect(1, 1, 4, 0);
+    net_->connect(4, 3, 5, 0);
+    net_->connect(4, 1, 7, 1);
+    net_->connect(7, 0, 6, 0);
+    net_->connect(4, 2, 8, 0);
+    start({{0, 0, 1}, {1, 0, 1}, {4, 0, 2}, {8, 0, 1}});
+
+    std::array<size_t, 9> const parent{0, 0, 1, 2, 1, 4, 7, 4, 4};
+    for (size_t node = 0; node < parent.size(); ++node)
+    {
+        TopologyLink const& link = topology_.at(addressOf(node));
+        ASSERT_EQ(addressOf(parent[node]), link.parent) << "node " << node;
+        ASSERT_FALSE(link.ambiguous) << "node " << node;
+    }
+    ASSERT_EQ(1, topology_.at(addressOf(7)).entry_port);
+    expectEveryCutLocated();
 }
 
 

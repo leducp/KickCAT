@@ -1,9 +1,12 @@
 #ifndef KICKCAT_DIAGNOSTICS_H
 #define KICKCAT_DIAGNOSTICS_H
 
+#include <functional>
 #include <system_error>
 #include <type_traits>
+#include <utility>
 #include <unordered_map>
+#include <vector>
 
 #include "kickcat/Link.h"
 #include "kickcat/Result.h"
@@ -40,6 +43,54 @@ namespace kickcat
     /// \return [slave address, link to its parent], or NO_OPEN_PORT, NO_MATCHING_WIRING, SEARCH_EXHAUSTED
     result<std::unordered_map<uint16_t, TopologyLink>> getTopology(std::vector<Slave> const& slaves);
 
+    struct SlavePort
+    {
+        uint16_t address;
+        uint8_t  port;
+    };
+
+    enum class RingCutError
+    {
+        UNCERTAIN_TOPOLOGY = 1, // an ambiguous link, a slave without receive times, ends that do not fit, or no ring measured
+        NO_SINGLE_CUT,          // the working counters fit no single cut: a slave or a branch was lost, or the ring is cut twice
+    };
+
+    char const* toString(RingCutError error);
+
+    std::error_category const& ring_cut_error_category();
+
+    std::error_code make_error_code(RingCutError e);
+
+    /// Locates the broken link of a redundancy ring from the working counters of the two copies of the cyclic DC FRMW
+    /// of the system time (0x0910). On a broken ring each copy is processed by the slaves on its side of the cut,
+    /// exactly once each: every slave with a DC unit adds 1 (ESC datasheet sec. I table 7), an ESC without DC has no
+    /// such register and adds nothing (sec. I 17.3).
+    class RingCutLocator
+    {
+    public:
+        RingCutLocator() = default;
+
+        /// \param ring_topology    getTopology() of the ring, opened at the tail or closed
+        /// \param head             slave wired to the nominal NIC, and its port facing it
+        /// \param tail             slave wired to the redundancy NIC, and its port facing it
+        RingCutLocator(std::vector<Slave> const& slaves,
+                       std::unordered_map<uint16_t, TopologyLink> const& ring_topology,
+                       SlavePort head, SlavePort tail);
+
+        /// \brief Allocation free.
+        /// \param reached_from_nominal     working counter of the copy sent on the nominal NIC
+        /// \param reached_from_redundancy  working counter of the copy sent on the redundancy NIC
+        /// \return the index in slaves of the first slave fed by the redundancy NIC after the cut, slaves.size() when
+        ///         the cable from the redundancy NIC is cut, or UNCERTAIN_TOPOLOGY, NO_SINGLE_CUT.
+        ///         An intact ring matches the cut of the cable from the redundancy NIC: call only on a broken ring.
+        result<std::size_t> locate(uint16_t reached_from_nominal, uint16_t reached_from_redundancy) const;
+
+    private:
+        std::vector<std::size_t> cuts_;     // first slave fed by the redundancy NIC for every cut, from the nominal side
+        std::vector<uint32_t> nominal_;     // working counter of the nominal copy for each cut, increasing
+        uint32_t total_{0};
+    };
+
     template<typename T>
     void read_address(Slave& slave, uint16_t address, T& value, std::shared_ptr<Link> link)
     {
@@ -69,6 +120,10 @@ namespace kickcat
 
 template<>
 struct std::is_error_code_enum<kickcat::TopologyError> : std::true_type
+{ };
+
+template<>
+struct std::is_error_code_enum<kickcat::RingCutError> : std::true_type
 { };
 
 #endif

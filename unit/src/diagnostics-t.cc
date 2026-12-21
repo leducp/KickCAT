@@ -1,11 +1,21 @@
 #include "kickcat/Diagnostics.h"
 #include <gtest/gtest.h>
+#include <array>
 #include <cstring>
 
 using namespace kickcat;
 
 namespace
 {
+    std::error_code errorOf(result<std::size_t> const& cut)
+    {
+        if (cut)
+        {
+            return {};
+        }
+        return cut.error();
+    }
+
     std::unordered_map<uint16_t, uint16_t> parents(std::unordered_map<uint16_t, TopologyLink> const& topology)
     {
         std::unordered_map<uint16_t, uint16_t> result;
@@ -223,4 +233,165 @@ TEST(Diagnostics, get_topology_takes_slaves_without_receive_times_as_entered_on_
     std::unordered_map<uint16_t, uint16_t> expected{{J, J}, {L, J}, {A, J}, {B, A}, {D, B}};
     ASSERT_EQ(expected, parents(topology));
     EXPECT_FALSE(anyAmbiguous(topology));
+}
+
+
+namespace
+{
+    // A DC slave whose open ports latched distinct receive times; the values themselves are not checked.
+    void giveReceiveTimes(Slave& slave)
+    {
+        slave.esc.features = ESC::feature::DC_AVAILABLE;
+        slave.esc.ports = 0xFF;
+        for (uint8_t port = 0; port < 4; ++port)
+        {
+            slave.dc_received_time[port] = nanoseconds(100 * (port + 1));
+        }
+    }
+
+    // Ring H - J1 - J2 - T opened at the tail: T's port 1, wired to the redundancy NIC, is looped. J1.p3 -> B1 -> B2, ring on J1.p1.
+    // J2.p3 -> L, J2.p1 -> X entered on its port 1, X.p0 -> Y, ring on J2.p2. Scan H, J1, B1, B2, J2, L, Y, X, T.
+    // Every slave on the ring path carries a different number of slaves: [H] 1, [J1 B1 B2] 3, [J2 L Y X] 4, [T] 1.
+    class RingWithJunctions : public testing::Test
+    {
+    protected:
+        static constexpr uint16_t H = 0;
+        static constexpr uint16_t J1 = 1;
+        static constexpr uint16_t B1 = 2;
+        static constexpr uint16_t B2 = 3;
+        static constexpr uint16_t J2 = 4;
+        static constexpr uint16_t L = 5;
+        static constexpr uint16_t Y = 6;
+        static constexpr uint16_t X = 7;
+        static constexpr uint16_t T = 8;
+
+        void SetUp() override
+        {
+            slaves.resize(9);
+            for (uint16_t i = 0; i < 9; ++i)
+            {
+                slaves[i].address = i;
+                giveReceiveTimes(slaves[i]);
+            }
+            setOpenPorts(slaves[H], {0, 1});
+            setOpenPorts(slaves[J1], {0, 1, 3});
+            setOpenPorts(slaves[B1], {0, 1});
+            setOpenPorts(slaves[B2], {0});
+            setOpenPorts(slaves[J2], {0, 1, 2, 3});
+            setOpenPorts(slaves[L], {0});
+            setOpenPorts(slaves[Y], {0});
+            setOpenPorts(slaves[X], {0, 1});
+            setOpenPorts(slaves[T], {0});
+
+            topology[H]  = TopologyLink{H,  0, 0, false};
+            topology[J1] = TopologyLink{H,  1, 0, false};
+            topology[B1] = TopologyLink{J1, 3, 0, false};
+            topology[B2] = TopologyLink{B1, 1, 0, false};
+            topology[J2] = TopologyLink{J1, 1, 0, false};
+            topology[L]  = TopologyLink{J2, 3, 0, false};
+            topology[X]  = TopologyLink{J2, 1, 1, false};
+            topology[Y]  = TopologyLink{X,  0, 0, false};
+            topology[T]  = TopologyLink{J2, 2, 0, false};
+        }
+
+        result<std::size_t> locate(uint16_t nominal, uint16_t redundancy)
+        {
+            return RingCutLocator(slaves, topology, SlavePort{H, 0}, SlavePort{T, 1}).locate(nominal, redundancy);
+        }
+
+        std::vector<Slave> slaves;
+        std::unordered_map<uint16_t, TopologyLink> topology;
+    };
+}
+
+// Plain ring 0 - 1 - 2 - 3 opened at the tail, slave 3's port 1 wired to the redundancy NIC: each cut, master cables included, leaves
+// a different number of slaves on each side.
+TEST(Diagnostics, locate_ring_cut_on_a_plain_ring)
+{
+    std::vector<Slave> slaves(4);
+    for (uint16_t i = 0; i < 4; ++i)
+    {
+        slaves[i].address = i;
+        setOpenPorts(slaves[i], {0, 1});
+    }
+    setOpenPorts(slaves[3], {0});
+    auto topology = getTopology(slaves).value();
+    for (auto& slave : slaves)
+    {
+        giveReceiveTimes(slave);
+    }
+
+    RingCutLocator const locator(slaves, topology, SlavePort{0, 0}, SlavePort{3, 1});
+    for (std::size_t cut = 0; cut <= 4; ++cut)
+    {
+        uint16_t const nominal = static_cast<uint16_t>(cut);
+        uint16_t const redundancy = static_cast<uint16_t>(4 - cut);
+        EXPECT_EQ(cut, locator.locate(nominal, redundancy).value()) << "cut " << cut;
+    }
+}
+
+TEST_F(RingWithJunctions, locate_ring_cut_moves_whole_branches)
+{
+    std::vector<std::pair<uint16_t, uint16_t>> const counts{{0, 9}, {1, 8}, {4, 5}, {8, 1}, {9, 0}};
+    std::vector<std::size_t> const expected{H, J1, J2, T, slaves.size()};
+    for (std::size_t i = 0; i < counts.size(); ++i)
+    {
+        EXPECT_EQ(expected[i], locate(counts[i].first, counts[i].second).value()) << "cut " << i;
+    }
+}
+
+// A wrong wiring would name a cable that does not exist: only a topology every link of which is certain is used.
+TEST_F(RingWithJunctions, ring_cut_locator_refuses_an_uncertain_topology)
+{
+    auto status = [&]()
+    {
+        return errorOf(locate(1, 8));
+    };
+    ASSERT_TRUE(locate(1, 8).has_value());
+
+    topology[Y].ambiguous = true;
+    EXPECT_EQ(status(), RingCutError::UNCERTAIN_TOPOLOGY);
+    topology[Y].ambiguous = false;
+
+    slaves[X].dc_received_time[1] = slaves[X].dc_received_time[0];     // never latched
+    EXPECT_EQ(status(), RingCutError::UNCERTAIN_TOPOLOGY);
+    giveReceiveTimes(slaves[X]);
+
+    slaves[B1].esc.features = 0;                                        // 2 ports without DC: no receive times
+    EXPECT_EQ(status(), RingCutError::UNCERTAIN_TOPOLOGY);
+}
+
+// Counts summing to less than the ring: something besides a single ring link is gone.
+TEST_F(RingWithJunctions, locate_ring_cut_finds_nothing_when_slaves_are_lost)
+{
+    EXPECT_EQ(errorOf(locate(4, 4)), RingCutError::NO_SINGLE_CUT);    // a branch slave of J2 lost
+    EXPECT_EQ(errorOf(locate(1, 1)), RingCutError::NO_SINGLE_CUT);    // ring cut twice
+    EXPECT_EQ(errorOf(locate(9, 9)), RingCutError::NO_SINGLE_CUT);
+}
+
+TEST_F(RingWithJunctions, locate_ring_cut_needs_ends_that_fit_the_topology)
+{
+    auto locateFrom = [&](SlavePort head, SlavePort tail)
+    {
+        return errorOf(RingCutLocator(slaves, topology, head, tail).locate(1, 8));
+    };
+    ASSERT_EQ(locateFrom(SlavePort{H, 0}, SlavePort{T, 1}), std::error_code{});
+
+    EXPECT_EQ(locateFrom(SlavePort{J1, 0}, SlavePort{T, 1}), RingCutError::UNCERTAIN_TOPOLOGY);     // head not linked to the master
+    EXPECT_EQ(locateFrom(SlavePort{H, 1}, SlavePort{T, 1}), RingCutError::UNCERTAIN_TOPOLOGY);      // head port leads to J1
+    EXPECT_EQ(locateFrom(SlavePort{H, 0}, SlavePort{J2, 2}), RingCutError::UNCERTAIN_TOPOLOGY);     // tail port leads to T
+    EXPECT_EQ(locateFrom(SlavePort{H, 0}, SlavePort{T, 0}), RingCutError::UNCERTAIN_TOPOLOGY);      // tail port leads to J2
+
+    // Two segments, each linked to a master port: measured on a ring that was already broken.
+    topology[T] = TopologyLink{T, 0, 0, false};
+    EXPECT_EQ(locateFrom(SlavePort{H, 0}, SlavePort{T, 1}), RingCutError::UNCERTAIN_TOPOLOGY);
+}
+
+// Built once from the measured topology, then queried on each break without allocating.
+TEST_F(RingWithJunctions, ring_cut_locator_is_built_once_and_queried_on_each_break)
+{
+    RingCutLocator const locator(slaves, topology, SlavePort{H, 0}, SlavePort{T, 1});
+    EXPECT_EQ(J2, locator.locate(4, 5).value());
+    EXPECT_EQ(errorOf(locator.locate(4, 4)), RingCutError::NO_SINGLE_CUT);
+    EXPECT_EQ(errorOf(RingCutLocator{}.locate(4, 5)), RingCutError::UNCERTAIN_TOPOLOGY);
 }
