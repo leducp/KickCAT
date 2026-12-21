@@ -6,14 +6,45 @@
 #include <optional>
 #include <stdexcept>
 #include <string>
+#include <system_error>
 #include <type_traits>
 #include <vector>
 
 #include <tinyxml2.h>
 
 // Reading ESI (ETG.2000) and ENI (ETG.2100) documents.
-// Errors throw std::invalid_argument naming the element they come from; withContext() lets a caller
+// Errors throw a Failure naming the element they come from; withContext() lets a caller
 // add what it was reading (the document kind, an object...).
+namespace kickcat::xml
+{
+    enum class Error
+    {
+        missing_element = 1,    // a mandatory element or attribute is absent
+        invalid_value,          // malformed, out of range or inconsistent
+        unsupported,            // valid, but not handled by KickCAT
+        malformed_xml,          // not a well-formed XML document
+    };
+
+    std::error_category const& xml_error_category();
+
+    std::error_code make_error_code(Error e);
+
+    class Failure : public std::invalid_argument
+    {
+    public:
+        Failure(std::error_code code, std::string const& what);
+
+        std::error_code const& code() const { return code_; }
+
+    private:
+        std::error_code code_;
+    };
+}
+
+template<>
+struct std::is_error_code_enum<kickcat::xml::Error> : std::true_type
+{ };
+
 namespace kickcat::xml
 {
     /// Element names from the root, with the position among same-name siblings when there are several,
@@ -21,9 +52,10 @@ namespace kickcat::xml
     std::string pathOf(tinyxml2::XMLElement const* elem);
 
     /// Throw "<what> in <path of where>".
-    [[noreturn]] void fail(tinyxml2::XMLElement const* where, std::string const& what);
+    [[noreturn]] void fail(tinyxml2::XMLElement const* where, std::string const& what, Error why = Error::invalid_value);
 
     /// Run parse(), prefixing the message of the std::invalid_argument it may throw with "<context>: ".
+    /// Rethrown as a Failure: invalid_value unless it already was one.
     template<typename F>
     auto withContext(std::string const& context, F&& parse) -> decltype(parse())
     {
@@ -31,9 +63,13 @@ namespace kickcat::xml
         {
             return parse();
         }
+        catch (Failure const& e)
+        {
+            throw Failure(e.code(), context + ": " + e.what());
+        }
         catch (std::invalid_argument const& e)
         {
-            throw std::invalid_argument(context + ": " + e.what());
+            throw Failure(Error::invalid_value, context + ": " + e.what());
         }
     }
 

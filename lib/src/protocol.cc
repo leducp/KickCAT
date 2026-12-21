@@ -179,7 +179,7 @@ namespace kickcat
             return "unknown";
         }
 
-        Type fromString(std::string_view text)
+        result<Type> fromString(std::string_view text)
         {
             for (auto const& entry : TABLE)
             {
@@ -188,10 +188,10 @@ namespace kickcat
                     return entry.transition;
                 }
             }
-            throw std::invalid_argument("unknown Transition '" + std::string{text} + "'");
+            return unexpected{std::make_error_code(std::errc::invalid_argument)};
         }
 
-        Type between(State from, State to)
+        result<Type> between(State from, State to)
         {
             for (auto const& entry : TABLE)
             {
@@ -200,7 +200,7 @@ namespace kickcat
                     return entry.transition;
                 }
             }
-            return NONE;
+            return unexpected{std::make_error_code(std::errc::no_such_file_or_directory)};
         }
     }
 

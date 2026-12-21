@@ -18,18 +18,24 @@ namespace
         }
 
         template<typename F>
-        std::string errorOf(F parse)
+        xml::Failure failureOf(F parse)
         {
             try
             {
                 parse();
             }
-            catch (std::invalid_argument const& e)
+            catch (xml::Failure const& e)
             {
-                return e.what();
+                return e;
             }
-            ADD_FAILURE() << "expected std::invalid_argument";
-            return {};
+            ADD_FAILURE() << "expected xml::Failure";
+            return xml::Failure({}, "");
+        }
+
+        template<typename F>
+        std::string errorOf(F parse)
+        {
+            return failureOf(parse).what();
         }
 
         XMLDocument doc_;
@@ -81,6 +87,8 @@ TEST_F(XML, numbers)
     EXPECT_EQ(errorOf([&]() { xml::requireNumber<int16_t>(root, "Q"); }), "value 65535 out of range [-32768, 32767] in A/Q");
     EXPECT_EQ(errorOf([&]() { xml::requireNumber<uint16_t>(root, "R"); }), "invalid numeric value 'abc' in A/R");
     EXPECT_EQ(errorOf([&]() { xml::requireNumber<uint16_t>(root, "S"); }), "missing mandatory <S> in A");
+    EXPECT_EQ(failureOf([&]() { xml::requireNumber<uint16_t>(root, "S"); }).code(), xml::Error::missing_element);
+    EXPECT_EQ(failureOf([&]() { xml::requireNumber<uint16_t>(root, "R"); }).code(), xml::Error::invalid_value);
 }
 
 TEST_F(XML, booleans_and_binary)
@@ -101,4 +109,10 @@ TEST_F(XML, all_and_context)
 
     EXPECT_EQ(xml::withContext("ESI", []() { return 3; }), 3);
     EXPECT_EQ(errorOf([&]() { xml::withContext("ESI", [&]() { xml::fail(root, "boom"); }); }), "ESI: boom in A");
+
+    xml::Failure kept = failureOf([&]() { xml::withContext("ESI", [&]() { xml::fail(root, "boom", xml::Error::unsupported); }); });
+    EXPECT_EQ(kept.code(), xml::Error::unsupported);
+    xml::Failure wrapped = failureOf([&]() { xml::withContext("ESI", []() { throw std::invalid_argument("boom"); }); });
+    EXPECT_EQ(wrapped.code(), xml::Error::invalid_value);
+    EXPECT_STREQ(wrapped.what(), "ESI: boom");
 }

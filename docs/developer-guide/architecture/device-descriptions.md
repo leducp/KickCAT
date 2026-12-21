@@ -139,10 +139,12 @@ An ENI file is written by a configuration tool for one network. It lists the
 slaves in order, the commands to send at each state transition, the CoE values
 to write, the process data layout and the cyclic frames.
 
-`ENI::loadFile` and `ENI::loadString` produce an `ENI::Config`. It contains master
-commands, cyclic frames, and the process image. Each slave entry contains its
-identity, startup commands, process data, mailbox settings, and distributed clock
-settings. A parse error raises an exception that identifies the invalid element.
+`ENI::loadFile` and `ENI::loadString` return a `result` holding an `ENI::Config`. It
+contains master commands, cyclic frames, and the process image. Each slave entry contains
+its identity, startup commands, process data, mailbox settings, and distributed clock
+settings. A refused file holds an error code instead, saying why: missing element,
+invalid value, unsupported feature, malformed XML, missing file. The invalid element
+is logged with `DEBUG_ENI_ERROR`.
 
 The master does not yet use `ENI::Config` to start a bus. ENI support currently
 covers parsing.

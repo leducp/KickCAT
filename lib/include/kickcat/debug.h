@@ -198,6 +198,12 @@ namespace kickcat
 #else
     #define dc_info    _none
 #endif
+
+#ifdef DEBUG_ENI_ERROR
+    #define eni_error   _error
+#else
+    #define eni_error   _none
+#endif
 }
 
 #endif

@@ -108,7 +108,7 @@ namespace kickcat::CoE
         }
     }
 
-    std::optional<DataType> dataTypeFromLabel(std::string_view label)
+    result<DataType> dataTypeFromLabel(std::string_view label)
     {
         struct Label
         {
@@ -154,7 +154,7 @@ namespace kickcat::CoE
                 return l.type;
             }
         }
-        return std::nullopt;
+        return unexpected{std::make_error_code(std::errc::no_such_file_or_directory)};
     }
 
     std::string Entry::dataToString() const
