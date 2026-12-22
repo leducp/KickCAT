@@ -5,6 +5,7 @@
 
 #include "kickcat/Error.h"
 #include "kickcat/Frame.h"
+#include "kickcat/Result.h"
 #include "AbstractLink.h"
 #include "Slave.h"
 
@@ -356,8 +357,9 @@ namespace kickcat
     /// \param expected Number of slaves to wait for
     /// \param timeout  Maximum time to wait
     /// \param period   Time between two scans
-    /// \return The number of slaves of the last scan: expected on success, what the bus showed on timeout
-    int32_t waitForSlaves(Bus& bus, int32_t expected, nanoseconds timeout, nanoseconds period = 100ms);
+    /// \return std::errc::timed_out if the expected count is not reached in time,
+    ///         bus.detectedSlaves() then holds the last count read
+    [[nodiscard]] result<void> waitForSlaves(Bus& bus, int32_t expected, nanoseconds timeout, nanoseconds period = 100ms);
 }
 
 #endif

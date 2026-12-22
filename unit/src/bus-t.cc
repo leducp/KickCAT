@@ -933,7 +933,8 @@ TEST_F(BusTest, waitForSlaves_late_boot)
     mock_link->handleWriteThenRead(Command::BRD, 0);
     mock_link->handleWriteThenRead(Command::BRD, 1);
     mock_link->handleWriteThenRead(Command::BRD, 2);
-    ASSERT_EQ(2, waitForSlaves(bus, 2, 1s));
+    ASSERT_TRUE(waitForSlaves(bus, 2, 1s));
+    ASSERT_EQ(2, bus.detectedSlaves());
 }
 
 
@@ -944,7 +945,25 @@ TEST_F(BusTest, waitForSlaves_timeout)
     {
         mock_link->handleWriteThenRead(Command::BRD, 1);
     }
-    ASSERT_EQ(1, waitForSlaves(bus, 2, 3ms));
+    auto status = waitForSlaves(bus, 2, 3ms);
+    ASSERT_FALSE(status);
+    ASSERT_EQ(std::make_error_code(std::errc::timed_out), status.error());
+    ASSERT_EQ(1, bus.detectedSlaves());
+}
+
+
+TEST_F(BusTest, waitForSlaves_timeout_on_a_lost_link_reports_no_slave)
+{
+    // Slaves answered, then the link failed on the last scans: the count is the last scan's, not an older one.
+    mock_link->handleWriteThenRead(Command::BRD, 3);
+    for (int i = 0; i < 3; ++i)
+    {
+        mock_link->handleWriteThenReadError();
+    }
+    auto status = waitForSlaves(bus, 5, 3ms);
+    ASSERT_FALSE(status);
+    ASSERT_EQ(std::make_error_code(std::errc::timed_out), status.error());
+    ASSERT_EQ(0, bus.detectedSlaves());
 }
 
 
