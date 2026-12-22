@@ -113,10 +113,12 @@ namespace kickcat
 
         std::vector<Hop> order_nominal_;         // EPU passages in physical processing order
         std::vector<Hop> order_redundancy_;
+        std::vector<uint8_t> latching_hop_;      // per hop of the routed order, sized at rebuild
 
         // Per-(node, port) DC receive-time offset and per-node EPU offset, relative
         // to frame entry; combined with a per-latch time base when a frame latches.
         std::vector<std::array<nanoseconds, PORT_COUNT>> recv_offset_;
+        std::vector<std::array<bool, PORT_COUNT>> recv_reached_;
         std::vector<nanoseconds> epu_offset_;
 
         bool custom_topology_ = false;   // true once connect() drops the default line
