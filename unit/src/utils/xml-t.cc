@@ -78,7 +78,7 @@ TEST_F(XML, attributes)
 
 TEST_F(XML, numbers)
 {
-    XMLElement* root = load("<A><P>-1</P><Q>#xFFFF</Q><R>abc</R></A>");
+    XMLElement* root = load("<A><P>-1</P><Q>#xFFFF</Q><R>abc</R><H>#x10000000000000000</H></A>");
     EXPECT_EQ(xml::requireNumber<int16_t>(root, "Q", xml::BIT_PATTERN), -1);
     EXPECT_EQ(xml::requireNumber<uint16_t>(root, "P", xml::BIT_PATTERN), 0xFFFF);
     EXPECT_EQ(xml::optionalNumber<uint16_t>(root, "Q"), 0xFFFF);
@@ -86,6 +86,7 @@ TEST_F(XML, numbers)
     EXPECT_EQ(errorOf([&]() { xml::requireNumber<uint16_t>(root, "P"); }), "value -1 out of range [0, 65535] in A/P");
     EXPECT_EQ(errorOf([&]() { xml::requireNumber<int16_t>(root, "Q"); }), "value 65535 out of range [-32768, 32767] in A/Q");
     EXPECT_EQ(errorOf([&]() { xml::requireNumber<uint16_t>(root, "R"); }), "invalid numeric value 'abc' in A/R");
+    EXPECT_EQ(errorOf([&]() { xml::requireNumber<uint32_t>(root, "H"); }), "numeric value '#x10000000000000000' is out of range for 64 bits in A/H");
     EXPECT_EQ(errorOf([&]() { xml::requireNumber<uint16_t>(root, "S"); }), "missing mandatory <S> in A");
     EXPECT_EQ(failureOf([&]() { xml::requireNumber<uint16_t>(root, "S"); }).code(), xml::Error::missing_element);
     EXPECT_EQ(failureOf([&]() { xml::requireNumber<uint16_t>(root, "R"); }).code(), xml::Error::invalid_value);
@@ -98,7 +99,7 @@ TEST_F(XML, booleans_and_binary)
     EXPECT_FALSE(xml::optionalBool(root, "F"));
     EXPECT_FALSE(xml::optionalBool(root, "M"));
     EXPECT_EQ(xml::hexBinary(root->FirstChildElement("H")), (std::vector<uint8_t>{0x01, 0xff}));
-    EXPECT_NE(errorOf([&]() { xml::hexBinary(root->FirstChildElement("Odd")); }).find("odd length"), std::string::npos);
+    EXPECT_EQ(errorOf([&]() { xml::hexBinary(root->FirstChildElement("Odd")); }), "invalid xs:hexBinary: odd length or non-hex pair in A/Odd");
 }
 
 TEST_F(XML, all_and_context)

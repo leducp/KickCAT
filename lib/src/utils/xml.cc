@@ -1,6 +1,8 @@
 #include "kickcat/utils/xml.h"
 #include "kickcat/utils/xsd.h"
 
+#include <utility>
+
 using namespace tinyxml2;
 
 namespace kickcat::xml
@@ -136,26 +138,26 @@ namespace kickcat::xml
 
     int64_t parseInteger(XMLElement const* elem, std::string const& text)
     {
-        try
+        result<int64_t> value = xsd::parseHexDec(text);
+        if (value)
         {
-            return xsd::parseHexDec(text);
+            return *value;
         }
-        catch (std::invalid_argument const& e)
+        if (value.error() == std::errc::result_out_of_range)
         {
-            fail(elem, e.what());
+            fail(elem, "numeric value '" + text + "' is out of range for 64 bits");
         }
+        fail(elem, "invalid numeric value '" + text + "'");
     }
 
     bool parseBool(XMLElement const* elem, std::string const& text)
     {
-        try
+        result<bool> value = xsd::parseBoolean(text);
+        if (not value)
         {
-            return xsd::parseBoolean(text);
+            fail(elem, "invalid xs:boolean '" + text + "'");
         }
-        catch (std::invalid_argument const& e)
-        {
-            fail(elem, e.what());
-        }
+        return *value;
     }
 
     bool optionalBool(XMLElement const* parent, char const* name)
@@ -183,13 +185,11 @@ namespace kickcat::xml
 
     std::vector<uint8_t> hexBinary(XMLElement const* elem)
     {
-        try
+        result<std::vector<uint8_t>> data = xsd::parseHexBinary(textOf(elem));
+        if (not data)
         {
-            return xsd::parseHexBinary(textOf(elem));
+            fail(elem, "invalid xs:hexBinary: odd length or non-hex pair");
         }
-        catch (std::invalid_argument const& e)
-        {
-            fail(elem, e.what());
-        }
+        return std::move(*data);
     }
 }
