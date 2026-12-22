@@ -1113,8 +1113,11 @@ TEST(CoE_Roundtrip, sdo_segmented_upload_master_slave)
     while ((msg->status() == mailbox::request::MessageStatus::RUNNING) and (guard++ < 32))
     {
         std::vector<uint8_t> request(msg->data(), msg->data() + msg->size());
+        uint16_t const address = static_cast<uint16_t>(1000 + guard);
+        pointData<mailbox::Header>(request.data())->address = address;
         std::vector<uint8_t> reply = slave.processRequest(std::move(request));
         ASSERT_FALSE(reply.empty());
+        ASSERT_EQ(address, pointData<mailbox::Header>(reply.data())->address);
         master.receive(reply.data());
         if (msg->status() != mailbox::request::MessageStatus::RUNNING)
         {
@@ -1209,8 +1212,11 @@ TEST(CoE_Roundtrip, sdo_segmented_download_master_slave)
     while ((msg->status() == mailbox::request::MessageStatus::RUNNING) and (guard++ < 32))
     {
         std::vector<uint8_t> request(msg->data(), msg->data() + msg->size());
+        uint16_t const address = static_cast<uint16_t>(1000 + guard);
+        pointData<mailbox::Header>(request.data())->address = address;
         std::vector<uint8_t> reply = slave.processRequest(std::move(request));
         ASSERT_FALSE(reply.empty());
+        ASSERT_EQ(address, pointData<mailbox::Header>(reply.data())->address);
         master.receive(reply.data());
         if (msg->status() != mailbox::request::MessageStatus::RUNNING)
         {

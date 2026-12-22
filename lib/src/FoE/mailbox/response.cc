@@ -56,6 +56,7 @@ namespace kickcat::mailbox::response
         {
             return ProcessingResult::NOOP;
         }
+        address_ = header->address;
 
         if (header->len < sizeof(FoE::Header))
         {
@@ -105,6 +106,7 @@ namespace kickcat::mailbox::response
         request_size_ = raw_message.size();
 
         auto const* header = pointData<mailbox::Header>(raw_message.data());
+        address_ = header->address;
         auto const* foe     = pointData<FoE::Header>(header);
         uint32_t value      = foe->value;
         char const* payload = reinterpret_cast<char const*>(pointData<uint8_t>(foe));
@@ -252,8 +254,9 @@ namespace kickcat::mailbox::response
         std::vector<uint8_t> pdu(replySize(), 0);
         auto* header = pointData<mailbox::Header>(pdu.data());
         auto* foe    = pointData<FoE::Header>(header);
-        header->len  = static_cast<uint16_t>(sizeof(FoE::Header) + payload_size);
-        header->type = mailbox::Type::FoE;
+        header->len     = static_cast<uint16_t>(sizeof(FoE::Header) + payload_size);
+        header->address = address_;
+        header->type    = mailbox::Type::FoE;
         foe->opcode  = opcode;
         foe->value   = value;
         return pdu;
