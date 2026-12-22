@@ -1,8 +1,38 @@
+#include <string>
+
 #include "kickcat/FoE/protocol.h"
 #include "kickcat/Mailbox.h"
 
 namespace kickcat::FoE
 {
+    namespace
+    {
+        class ErrorCategory final : public std::error_category
+        {
+        public:
+            char const* name() const noexcept override
+            {
+                return "kickcat.FoE";
+            }
+
+            std::string message(int ev) const override
+            {
+                return errorToString(static_cast<uint32_t>(ev));
+            }
+        };
+    }
+
+    std::error_category const& category()
+    {
+        static ErrorCategory instance;
+        return instance;
+    }
+
+    std::error_code result::make_error_code(Code code)
+    {
+        return {static_cast<int>(code), category()};
+    }
+
     uint32_t normalizeError(uint32_t code)
     {
         if (code <= (result::FILE_INCOMPATIBLE - result::NOT_DEFINED))

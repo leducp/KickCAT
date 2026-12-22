@@ -465,3 +465,11 @@ TEST(FoE_Protocol, error_to_string)
     ASSERT_STREQ("Unexpected FoE packet number",  FoE::errorToString(MessageStatus::FOE_PACKET_NUMBER_WRONG));
     ASSERT_STREQ("Unknown FoE error",             FoE::errorToString(0x1234));
 }
+
+TEST(FoE_Protocol, error_code)
+{
+    std::error_code error = FoE::result::NOT_FOUND;
+    ASSERT_EQ(&FoE::category(), &error.category());
+    ASSERT_EQ(0x8001, error.value());
+    ASSERT_EQ("Not found", error.message());
+}

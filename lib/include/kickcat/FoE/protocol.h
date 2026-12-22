@@ -1,6 +1,8 @@
 #ifndef KICKCAT_FOE_PROTOCOL_H
 #define KICKCAT_FOE_PROTOCOL_H
 
+#include <system_error>
+
 #include "kickcat/protocol.h"
 
 namespace kickcat::FoE
@@ -30,25 +32,32 @@ namespace kickcat::FoE
 
     namespace result    // ETG1000.6 Table 93 and ETG.1020 Table 61
     {
-        constexpr uint32_t NOT_DEFINED            = 0x8000;
-        constexpr uint32_t NOT_FOUND              = 0x8001;
-        constexpr uint32_t ACCESS_DENIED          = 0x8002;
-        constexpr uint32_t DISK_FULL              = 0x8003;
-        constexpr uint32_t ILLEGAL                = 0x8004;
-        constexpr uint32_t PACKET_NUMBER_WRONG    = 0x8005;
-        constexpr uint32_t ALREADY_EXISTS         = 0x8006;
-        constexpr uint32_t NO_USER                = 0x8007;
-        constexpr uint32_t BOOTSTRAP_ONLY         = 0x8008;
-        constexpr uint32_t NOT_BOOTSTRAP          = 0x8009;
-        constexpr uint32_t NO_RIGHTS              = 0x800A;
-        constexpr uint32_t PROGRAM_ERROR          = 0x800B;
-        constexpr uint32_t CHECKSUM_WRONG         = 0x800C;
-        constexpr uint32_t FIRMWARE_DOES_NOT_FIT  = 0x800D;
-        constexpr uint32_t NO_FILE_TO_READ        = 0x800F;
-        constexpr uint32_t NO_FILE_HEADER         = 0x8010;
-        constexpr uint32_t FLASH_PROBLEM          = 0x8011;
-        constexpr uint32_t FILE_INCOMPATIBLE      = 0x8012;
+        enum Code : uint32_t
+        {
+            NOT_DEFINED           = 0x8000,
+            NOT_FOUND             = 0x8001,
+            ACCESS_DENIED         = 0x8002,
+            DISK_FULL             = 0x8003,
+            ILLEGAL               = 0x8004,
+            PACKET_NUMBER_WRONG   = 0x8005,
+            ALREADY_EXISTS        = 0x8006,
+            NO_USER               = 0x8007,
+            BOOTSTRAP_ONLY        = 0x8008,
+            NOT_BOOTSTRAP         = 0x8009,
+            NO_RIGHTS             = 0x800A,
+            PROGRAM_ERROR         = 0x800B,
+            CHECKSUM_WRONG        = 0x800C,
+            FIRMWARE_DOES_NOT_FIT = 0x800D,
+            NO_FILE_TO_READ       = 0x800F,
+            NO_FILE_HEADER        = 0x8010,
+            FLASH_PROBLEM         = 0x8011,
+            FILE_INCOMPATIBLE     = 0x8012,
+        };
+
+        std::error_code make_error_code(Code code);
     }
+
+    std::error_category const& category();
 
     /// \brief Map TFTP style error codes (sent without the 0x8000 offset by some devices, cf. ETG.1020 18.3)
     ///        to their FoE equivalent. Other codes are returned untouched.
@@ -56,6 +65,13 @@ namespace kickcat::FoE
 
     /// \brief Describe an FoE error code, or a local FoE message status (mailbox::request::MessageStatus::FOE_*)
     char const* errorToString(uint32_t code);
+}
+
+namespace std
+{
+    template<>
+    struct is_error_code_enum<kickcat::FoE::result::Code> : true_type
+    { };
 }
 
 #endif

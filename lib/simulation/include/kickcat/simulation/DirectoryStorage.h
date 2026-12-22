@@ -26,13 +26,13 @@ namespace kickcat::sim
         DirectoryStorage(Config config);
         virtual ~DirectoryStorage() = default;
 
-        std::tuple<uint32_t, std::unique_ptr<FoE::AbstractReader>> openRead(std::string_view name, uint32_t password) override;
-        std::tuple<uint32_t, std::unique_ptr<FoE::AbstractWriter>> openWrite(std::string_view name, uint32_t password) override;
+        kickcat::result<std::unique_ptr<FoE::AbstractReader>> openRead(std::string_view name, uint32_t password) override;
+        kickcat::result<std::unique_ptr<FoE::AbstractWriter>> openWrite(std::string_view name, uint32_t password) override;
 
     private:
         /// Check the credentials and the name, which shall not reach anything outside the directory
-        /// \return 0 and the file path, or an FoE error code
-        std::tuple<uint32_t, std::string> resolve(std::string_view name, uint32_t password) const;
+        /// \return The file path
+        kickcat::result<std::string> resolve(std::string_view name, uint32_t password) const;
 
         Config config_;
     };
