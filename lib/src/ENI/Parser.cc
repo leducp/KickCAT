@@ -1,6 +1,7 @@
-#include <stdexcept>
+#include <system_error>
 
 #include "kickcat/ENI/Parser.h"
+#include "kickcat/debug.h"
 #include "kickcat/utils/xml.h"
 
 using namespace tinyxml2;
@@ -48,14 +49,13 @@ namespace kickcat::ENI
             Transitions out = 0;
             for (XMLElement* t = parent->FirstChildElement("Transition"); t != nullptr; t = t->NextSiblingElement("Transition"))
             {
-                try
+                std::string text = textOf(t);
+                result<transition::Type> type = transition::fromString(text);
+                if (not type)
                 {
-                    out |= transition::fromString(textOf(t));
+                    fail(t, "unknown Transition '" + text + "'");
                 }
-                catch (std::invalid_argument const& e)
-                {
-                    fail(t, e.what());
-                }
+                out |= *type;
             }
             return out;
         }
@@ -73,7 +73,7 @@ namespace kickcat::ENI
                 }
                 if (addr == nullptr)
                 {
-                    fail(node, "missing <Addr> for a logical command");
+                    fail(node, "missing <Addr> for a logical command", xml::Error::missing_element);
                 }
                 return numberOf<uint32_t>(addr, BIT_PATTERN);
             }
@@ -84,7 +84,7 @@ namespace kickcat::ENI
             }
             if (ado_node == nullptr)
             {
-                fail(node, "missing <Ado>");
+                fail(node, "missing <Ado>", xml::Error::missing_element);
             }
             uint16_t ado = numberOf<uint16_t>(ado_node);
             uint16_t adp = optionalNumber<uint16_t>(node, "Adp", BIT_PATTERN).value_or(0);
@@ -121,7 +121,7 @@ namespace kickcat::ENI
             }
             if (text == "NOT_EQ" or text == "EQ_OR_G" or text == "EQ_OR_L" or text == "G" or text == "L")
             {
-                fail(elem, std::string{"unsupported Validate type '"} + *raw + "', only EQ and NONE are");
+                fail(elem, std::string{"unsupported Validate type '"} + *raw + "', only EQ and NONE are", xml::Error::unsupported);
             }
             fail(elem, std::string{"unknown Validate type '"} + *raw + "'");
         }
@@ -227,7 +227,7 @@ namespace kickcat::ENI
             cmd.transitions = parseTransitions(node);
             if (cmd.transitions == 0)
             {
-                fail(node, "missing mandatory <Transition>");
+                fail(node, "missing mandatory <Transition>", xml::Error::missing_element);
             }
             cmd.comment         = optionalText(node, "Comment");
             cmd.timeout         = milliseconds{requireNumber<uint32_t>(node, "Timeout")};
@@ -336,7 +336,7 @@ namespace kickcat::ENI
                 std::optional<uint16_t> value = numberAttribute<uint16_t>(identification, "Value");
                 if (not value)
                 {
-                    fail(identification, "missing mandatory @Value");
+                    fail(identification, "missing mandatory @Value", xml::Error::missing_element);
                 }
                 Identification id;
                 id.ado   = requireNumber<uint16_t>(identification, "Ado");
@@ -441,7 +441,7 @@ namespace kickcat::ENI
             XMLElement* root = doc.FirstChildElement("EtherCATConfig");
             if (root == nullptr)
             {
-                throw std::invalid_argument("root element <EtherCATConfig> not found");
+                throw Failure(xml::Error::missing_element, "root element <EtherCATConfig> not found");
             }
             XMLElement* node = require(root, "Config");
 
@@ -450,31 +450,61 @@ namespace kickcat::ENI
             config.slaves = all(node, "Slave", parseSlave);
             return config;
         }
+
+        result<Config> parse(XMLDocument& doc)
+        {
+            try
+            {
+                return withContext("ENI", [&]() { return parseDocument(doc); });
+            }
+            catch (Failure const& e)
+            {
+                eni_error("%s\n", e.what());
+                return unexpected{e.code()};
+            }
+        }
+
+        std::error_code loadError(XMLError status)
+        {
+            switch (status)
+            {
+                case XML_ERROR_FILE_NOT_FOUND:
+                {
+                    return std::make_error_code(std::errc::no_such_file_or_directory);
+                }
+                case XML_ERROR_FILE_COULD_NOT_BE_OPENED:
+                case XML_ERROR_FILE_READ_ERROR:
+                {
+                    return std::make_error_code(std::errc::io_error);
+                }
+                default:
+                {
+                    return xml::Error::malformed_xml;
+                }
+            }
+        }
     }
 
-    Config loadFile(std::string const& path)
+    result<Config> loadFile(std::string const& path)
     {
-        return withContext("ENI", [&]()
+        XMLDocument doc;
+        XMLError status = doc.LoadFile(path.c_str());
+        if (status != XML_SUCCESS)
         {
-            XMLDocument doc;
-            if (doc.LoadFile(path.c_str()) != XML_SUCCESS)
-            {
-                throw std::invalid_argument("cannot load '" + path + "': " + doc.ErrorStr());
-            }
-            return parseDocument(doc);
-        });
+            eni_error("ENI: cannot load '%s': %s\n", path.c_str(), doc.ErrorStr());
+            return unexpected{loadError(status)};
+        }
+        return parse(doc);
     }
 
-    Config loadString(std::string const& xml)
+    result<Config> loadString(std::string const& xml)
     {
-        return withContext("ENI", [&]()
+        XMLDocument doc;
+        if (doc.Parse(xml.c_str(), xml.size()) != XML_SUCCESS)
         {
-            XMLDocument doc;
-            if (doc.Parse(xml.c_str(), xml.size()) != XML_SUCCESS)
-            {
-                throw std::invalid_argument(std::string{"cannot parse document: "} + doc.ErrorStr());
-            }
-            return parseDocument(doc);
-        });
+            eni_error("ENI: cannot parse document: %s\n", doc.ErrorStr());
+            return unexpected{make_error_code(xml::Error::malformed_xml)};
+        }
+        return parse(doc);
     }
 }

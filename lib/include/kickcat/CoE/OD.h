@@ -5,11 +5,12 @@
 #include <vector>
 #include <string>
 #include <string_view>
-#include <optional>
 #include <cstring>
 #include <cstdint>
 #include <tuple>
 #include <functional>
+
+#include "kickcat/Result.h"
 
 #ifdef _MSC_VER
 // The <math.h> of MSVC defines the legacy matherr() macro DOMAIN
@@ -116,8 +117,8 @@ namespace kickcat::CoE
     };
     char const* toString(enum DataType type);
 
-    // ETG.1020 base data type label as ESI and ENI files write it (e.g. "UINT", "BOOL").
-    std::optional<DataType> dataTypeFromLabel(std::string_view label);
+    // ETG.1020 base data type label as ESI and ENI files write it (e.g. "UINT", "BOOL"); ENOENT when unknown.
+    result<DataType> dataTypeFromLabel(std::string_view label);
 
     // Wire properties of a basic CoE data type, for code that interprets raw entry
     // bytes (the name is already available via toString). size 0 = string.

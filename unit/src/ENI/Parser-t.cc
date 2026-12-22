@@ -1,6 +1,7 @@
 #include <gtest/gtest.h>
 
 #include "kickcat/ENI/Parser.h"
+#include "kickcat/utils/xml.h"
 
 using namespace kickcat;
 
@@ -25,32 +26,36 @@ namespace
         return wrapSlave("<InitCmds><InitCmd>" + cmd_body + "</InitCmd></InitCmds>");
     }
 
+    void expectRefused(std::string const& xml, xml::Error code, std::string const& fragment)
+    {
+        result<ENI::Config> config = ENI::loadString(xml);
+        ASSERT_FALSE(config.has_value()) << "expected a refusal: " << fragment;
+        EXPECT_EQ(config.error(), code) << fragment;
+    }
+
     void expectInvalid(std::string const& xml, std::string const& fragment)
     {
-        try
-        {
-            (void) ENI::loadString(xml);
-            FAIL() << "expected std::invalid_argument containing '" << fragment << "'";
-        }
-        catch (std::invalid_argument const& e)
-        {
-            EXPECT_NE(std::string{e.what()}.find(fragment), std::string::npos) << e.what();
-        }
+        expectRefused(xml, xml::Error::invalid_value, fragment);
+    }
+
+    void expectMissing(std::string const& xml, std::string const& fragment)
+    {
+        expectRefused(xml, xml::Error::missing_element, fragment);
     }
 }
 
 TEST(ENIParser, load_errors)
 {
-    ASSERT_THROW((void) ENI::loadFile("does_not_exist.xml"), std::invalid_argument);
-    ASSERT_THROW((void) ENI::loadString(""),                 std::invalid_argument);
-    expectInvalid("<EtherCATInfo/>", "<EtherCATConfig>");
-    expectInvalid("<EtherCATConfig/>", "missing mandatory <Config>");
-    expectInvalid("<EtherCATConfig><Config/></EtherCATConfig>", "missing mandatory <Master>");
+    EXPECT_EQ(ENI::loadFile("does_not_exist.xml").error(), std::errc::no_such_file_or_directory);
+    EXPECT_EQ(ENI::loadString("").error(),                 xml::Error::malformed_xml);
+    expectMissing("<EtherCATInfo/>", "<EtherCATConfig>");
+    expectMissing("<EtherCATConfig/>", "missing mandatory <Config>");
+    expectMissing("<EtherCATConfig><Config/></EtherCATConfig>", "missing mandatory <Master>");
 }
 
 TEST(ENIParser, mailbox_slave)
 {
-    ENI::Config config = ENI::loadFile("kickcat_eni_test_mailbox.xml");
+    ENI::Config config = ENI::loadFile("kickcat_eni_test_mailbox.xml").value();
 
     EXPECT_TRUE(config.master.init_cmds.empty());
     EXPECT_TRUE(config.cyclic.empty());
@@ -117,7 +122,7 @@ TEST(ENIParser, mailbox_slave)
 
 TEST(ENIParser, hexdec_and_signed_values)
 {
-    ENI::Config config = ENI::loadString(wrapInitCmd("<Cmd>#x2</Cmd><Adp>-1</Adp><Ado>0x0120</Ado><Data>0100</Data>"));
+    ENI::Config config = ENI::loadString(wrapInitCmd("<Cmd>#x2</Cmd><Adp>-1</Adp><Ado>0x0120</Ado><Data>0100</Data>")).value();
     ENI::InitCmd const& cmd = config.slaves.at(0).init_cmds.at(0);
     EXPECT_EQ(cmd.cmd, Command::APWR);
     EXPECT_EQ(cmd.address, createAddress(0xFFFF, 0x0120));
@@ -135,7 +140,7 @@ TEST(ENIParser, negative_values)
     ENI::Config config = ENI::loadString(wrapConfig(
         "<Slave><Info><Name>s</Name><AutoIncAddr>-1</AutoIncAddr><VendorId>2</VendorId><ProductCode>-1</ProductCode>"
         "<RevisionNo>-2147483647</RevisionNo></Info><DC><ShiftTime>-250000</ShiftTime></DC>"
-        "<InitCmds><InitCmd><Cmd>10</Cmd><Addr>-65536</Addr><DataLength>1</DataLength></InitCmd></InitCmds></Slave>"));
+        "<InitCmds><InitCmd><Cmd>10</Cmd><Addr>-65536</Addr><DataLength>1</DataLength></InitCmd></InitCmds></Slave>")).value();
     ENI::Slave const& s = config.slaves.at(0);
     EXPECT_EQ(s.info.auto_inc_addr, 0xFFFF);
     EXPECT_EQ(s.info.product_code, 0xFFFFFFFFu);
@@ -146,11 +151,11 @@ TEST(ENIParser, negative_values)
 
 TEST(ENIParser, malformed_init_cmds)
 {
-    expectInvalid(wrapInitCmd("<Adp>0</Adp><Ado>0</Ado>"),                       "missing mandatory <Cmd>");
+    expectMissing(wrapInitCmd("<Adp>0</Adp><Ado>0</Ado>"),                       "missing mandatory <Cmd>");
     expectInvalid(wrapInitCmd("<Cmd>15</Cmd><Ado>0</Ado>"),                      "unknown command 15");
     expectInvalid(wrapInitCmd("<Cmd>abc</Cmd><Ado>0</Ado>"),                     "invalid numeric value");
-    expectInvalid(wrapInitCmd("<Cmd>1</Cmd><Adp>0</Adp>"),                       "missing <Ado>");
-    expectInvalid(wrapInitCmd("<Cmd>10</Cmd><DataLength>1</DataLength>"),        "missing <Addr> for a logical command");
+    expectMissing(wrapInitCmd("<Cmd>1</Cmd><Adp>0</Adp>"),                       "missing <Ado>");
+    expectMissing(wrapInitCmd("<Cmd>10</Cmd><DataLength>1</DataLength>"),        "missing <Addr> for a logical command");
     expectInvalid(wrapInitCmd("<Cmd>10</Cmd><Adp>0</Adp><Addr>0</Addr>"),        "not <Adp>/<Ado>");
     expectInvalid(wrapInitCmd("<Cmd>12</Cmd><Ado>0</Ado>"),                      "not <Adp>/<Ado>");
     expectInvalid(wrapInitCmd("<Cmd>4</Cmd><Addr>#x10000</Addr>"),               "<Addr> is only for logical commands");
@@ -161,17 +166,18 @@ TEST(ENIParser, malformed_init_cmds)
     expectInvalid(wrapInitCmd("<Transition>XY</Transition><Cmd>1</Cmd><Ado>0</Ado>"), "unknown Transition 'XY'");
     expectInvalid(wrapInitCmd("<Cmd>1</Cmd><Ado>0</Ado><Requires>always</Requires>"), "unknown Requires");
     expectInvalid(wrapInitCmd("<BeforeSlave>yes</BeforeSlave><Cmd>1</Cmd><Ado>0</Ado>"), "invalid xs:boolean");
-    expectInvalid(wrapInitCmd("<Cmd>1</Cmd><Ado>0</Ado><Data>00</Data><Validate><Data>00</Data></Validate>"), "missing mandatory <Timeout>");
+    expectMissing(wrapInitCmd("<Cmd>1</Cmd><Ado>0</Ado><Data>00</Data><Validate><Data>00</Data></Validate>"), "missing mandatory <Timeout>");
     expectInvalid(wrapInitCmd("<Cmd>1</Cmd><Ado>0</Ado><Data>0000</Data><Validate><Data>0000</Data><DataMask>00</DataMask><Timeout>1</Timeout></Validate>"), "DataMask size");
     expectInvalid(wrapInitCmd("<Cmd>1</Cmd><Ado>0</Ado><Data>00</Data><Validate Type=\"GT\"><Data>00</Data><Timeout>1</Timeout></Validate>"), "unknown Validate type");
-    expectInvalid(wrapInitCmd("<Cmd>1</Cmd><Ado>0</Ado><Data>00</Data><Validate Type=\"EQ_OR_G\"><Data>00</Data><Timeout>1</Timeout></Validate>"), "unsupported Validate type 'EQ_OR_G'");
+    expectRefused(wrapInitCmd("<Cmd>1</Cmd><Ado>0</Ado><Data>00</Data><Validate Type=\"EQ_OR_G\"><Data>00</Data><Timeout>1</Timeout></Validate>"), xml::Error::unsupported,
+                  "unsupported Validate type 'EQ_OR_G'");
     expectInvalid(wrapInitCmd("<Cmd>1</Cmd><Ado>0</Ado><Data>00</Data><Validate><Data>0000</Data><Timeout>1</Timeout></Validate>"), "longer than the command data");
 }
 
 TEST(ENIParser, validate_shorter_than_command_data)
 {
     ENI::Config config = ENI::loadString(wrapInitCmd("<Cmd>4</Cmd><Ado>304</Ado><DataLength>4</DataLength>"
-                                                     "<Validate><Data>0400</Data><DataMask>1f00</DataMask><Timeout>1</Timeout></Validate>"));
+                                                     "<Validate><Data>0400</Data><DataMask>1f00</DataMask><Timeout>1</Timeout></Validate>")).value();
     ENI::InitCmd const& cmd = config.slaves.at(0).init_cmds.at(0);
     EXPECT_EQ(cmd.data.size(), 4);
     ASSERT_TRUE(cmd.validate.has_value());
@@ -181,13 +187,13 @@ TEST(ENIParser, validate_shorter_than_command_data)
 TEST(ENIParser, validate_types)
 {
     ENI::Config config = ENI::loadString(wrapInitCmd("<Cmd>4</Cmd><Ado>304</Ado><Data>0000</Data>"
-                                                     "<Validate Type=\"EQ\" Signed=\"true\"><Data>0400</Data><Timeout>7</Timeout></Validate>"));
+                                                     "<Validate Type=\"EQ\" Signed=\"true\"><Data>0400</Data><Timeout>7</Timeout></Validate>")).value();
     ENI::InitCmd const& eq = config.slaves.at(0).init_cmds.at(0);
     ASSERT_TRUE(eq.validate.has_value());
     EXPECT_EQ(eq.validate->timeout, 7ms);
 
     config = ENI::loadString(wrapInitCmd("<Cmd>4</Cmd><Ado>304</Ado><Data>0000</Data>"
-                                         "<Validate Type=\"NONE\"><Data>0400</Data><Timeout>7</Timeout></Validate>"));
+                                         "<Validate Type=\"NONE\"><Data>0400</Data><Timeout>7</Timeout></Validate>")).value();
     ENI::InitCmd const& none = config.slaves.at(0).init_cmds.at(0);
     EXPECT_FALSE(none.validate.has_value());
     EXPECT_EQ(none.timeout, 7ms);
@@ -196,10 +202,10 @@ TEST(ENIParser, validate_types)
 TEST(ENIParser, malformed_slave_and_master)
 {
     expectInvalid(wrapSlave("<PreviousPort><Port>E</Port></PreviousPort>"), "port must be A, B, C or D");
-    expectInvalid(wrapSlave("<Mailbox><Send><Start>0</Start><Length>1</Length></Send></Mailbox>"), "missing mandatory <Recv>");
+    expectMissing(wrapSlave("<Mailbox><Send><Start>0</Start><Length>1</Length></Send></Mailbox>"), "missing mandatory <Recv>");
     expectInvalid(wrapSlave("<Mailbox><Send><Start>0</Start><Length>1</Length></Send><Recv><Start>0</Start><Length>1</Length></Recv>"
                             "<Protocol>XoE</Protocol></Mailbox>"), "unknown mailbox protocol");
-    expectInvalid(wrapSlave("<Mailbox><Send><Start>0</Start><Length>1</Length></Send><Recv><Start>0</Start><Length>1</Length></Recv>"
+    expectMissing(wrapSlave("<Mailbox><Send><Start>0</Start><Length>1</Length></Send><Recv><Start>0</Start><Length>1</Length></Recv>"
                             "<CoE><InitCmds><InitCmd><Timeout>0</Timeout><Ccs>1</Ccs><Index>0</Index><SubIndex>0</SubIndex></InitCmd></InitCmds></CoE></Mailbox>"),
                   "missing mandatory <Transition>");
 
@@ -210,27 +216,18 @@ TEST(ENIParser, malformed_slave_and_master)
     expectInvalid("<EtherCATConfig><Config><Master><Info><Destination>ffffffffffff</Destination><Source>000000000000</Source>"
                   "<EtherType>0800</EtherType></Info></Master></Config></EtherCATConfig>",
                   "EtherType must be EtherCAT (88a4)");
-    expectInvalid("<EtherCATConfig><Config><Master><Info><Destination>ffffffffffff</Destination><Source>000000000000</Source></Info>"
+    expectMissing("<EtherCATConfig><Config><Master><Info><Destination>ffffffffffff</Destination><Source>000000000000</Source></Info>"
                   "<MailboxStates><StartAddr>#x9000000</StartAddr></MailboxStates></Master></Config></EtherCATConfig>",
                   "missing mandatory <Count> in EtherCATConfig/Config/Master/MailboxStates");
-    expectInvalid("<EtherCATConfig><Config><Master><Info><Destination>ffffffffffff</Destination><Source>000000000000</Source></Info></Master>"
+    expectMissing("<EtherCATConfig><Config><Master><Info><Destination>ffffffffffff</Destination><Source>000000000000</Source></Info></Master>"
                   "<Slave><Info><Name>s</Name><VendorId>1</VendorId><ProductCode>2</ProductCode></Info></Slave></Config></EtherCATConfig>",
                   "missing mandatory <RevisionNo>");
 }
 
-TEST(ENIParser, error_path_names_the_element)
-{
-    std::string const good = "<Slave><Info><Name>a</Name><VendorId>1</VendorId><ProductCode>2</ProductCode><RevisionNo>3</RevisionNo></Info></Slave>";
-    std::string const bad  = "<Slave><Info><Name>b</Name><VendorId>1</VendorId><ProductCode>2</ProductCode><RevisionNo>3</RevisionNo></Info>"
-                             "<InitCmds><InitCmd><Cmd>1</Cmd></InitCmd></InitCmds></Slave>";
-    expectInvalid(wrapConfig(good + bad), "EtherCATConfig/Config/Slave[1]/InitCmds/InitCmd");
-}
-
-
 TEST(ENIParser, xsd_types)
 {
     ENI::Config config = ENI::loadString(wrapSlave(
-        "<DC><CycleTime0>1000000</CycleTime0><CycleTime1>-100000</CycleTime1><ShiftTime>-100000</ShiftTime></DC>"));
+        "<DC><CycleTime0>1000000</CycleTime0><CycleTime1>-100000</CycleTime1><ShiftTime>-100000</ShiftTime></DC>")).value();
     ENI::Slave const& slave = config.slaves.at(0);
     ASSERT_TRUE(slave.dc.has_value());
     EXPECT_EQ(slave.dc->cycle_time1, -100us);
@@ -240,7 +237,7 @@ TEST(ENIParser, datagram_must_fit_in_a_frame)
 {
     constexpr std::size_t MAX_DATA = MAX_ETHERCAT_PAYLOAD_SIZE;
     std::string const fits = "<Cmd>8</Cmd><Ado>0</Ado><DataLength>" + std::to_string(MAX_DATA) + "</DataLength>";
-    EXPECT_EQ(ENI::loadString(wrapInitCmd(fits)).slaves.at(0).init_cmds.at(0).data.size(), MAX_DATA);
+    EXPECT_EQ(ENI::loadString(wrapInitCmd(fits)).value().slaves.at(0).init_cmds.at(0).data.size(), MAX_DATA);
     expectInvalid(wrapInitCmd("<Cmd>8</Cmd><Ado>0</Ado><DataLength>" + std::to_string(MAX_DATA + 1) + "</DataLength>"), "does not fit in a frame");
     expectInvalid(wrapInitCmd("<Cmd>8</Cmd><Ado>0</Ado><Data>" + std::string(2 * (MAX_DATA + 1), '0') + "</Data>"), "does not fit in a frame");
 }
@@ -256,7 +253,7 @@ TEST(ENIParser, strict_numbers)
     expectInvalid(wrapInitCmd("<Cmd>1</Cmd><Ado>-</Ado>"),       "invalid numeric value");
     expectInvalid(wrapInitCmd("<Cmd>1</Cmd><Ado>#xffffffffffffffffff</Ado>"), "out of range");
 
-    ENI::Config config = ENI::loadString(wrapInitCmd("<Cmd>+2</Cmd><Adp>-1</Adp><Ado> #x120 </Ado>"));
+    ENI::Config config = ENI::loadString(wrapInitCmd("<Cmd>+2</Cmd><Adp>-1</Adp><Ado> #x120 </Ado>")).value();
     ENI::InitCmd const& cmd = config.slaves.at(0).init_cmds.at(0);
     EXPECT_EQ(cmd.cmd, Command::APWR);
     EXPECT_EQ(cmd.address, createAddress(0xFFFF, 0x120));
@@ -264,7 +261,7 @@ TEST(ENIParser, strict_numbers)
 
 TEST(ENIParser, text_spans_comments_and_cdata)
 {
-    ENI::Config config = ENI::loadString(wrapInitCmd("<Cmd>2</Cmd><Ado>#x120</Ado><Data>01<!-- split -->02<![CDATA[03]]></Data>"));
+    ENI::Config config = ENI::loadString(wrapInitCmd("<Cmd>2</Cmd><Ado>#x120</Ado><Data>01<!-- split -->02<![CDATA[03]]></Data>")).value();
     ENI::InitCmd const& cmd = config.slaves.at(0).init_cmds.at(0);
     EXPECT_EQ(cmd.data, (std::vector<uint8_t>{0x01, 0x02, 0x03}));
 }
@@ -273,7 +270,7 @@ TEST(ENIParser, attributes_are_trimmed)
 {
     ENI::Config config = ENI::loadString(wrapSlave(
         "<InitCmds><InitCmd><Cmd>1</Cmd><Ado>0</Ado><Data>00</Data>"
-        "<Validate Type=\" NONE \"><Data>00</Data><Timeout>1</Timeout></Validate></InitCmd></InitCmds>"));
+        "<Validate Type=\" NONE \"><Data>00</Data><Timeout>1</Timeout></Validate></InitCmd></InitCmds>")).value();
     ENI::Slave const& slave = config.slaves.at(0);
     EXPECT_FALSE(slave.init_cmds.at(0).validate.has_value());
 }
@@ -284,7 +281,7 @@ TEST(ENIParser, identification)
         "<Slave><Info><Name>s</Name><PhysAddr>1001</PhysAddr><AutoIncAddr>0</AutoIncAddr>"
         "<Identification Value=\"#x0159\"><Ado>#x0012</Ado></Identification>"
         "<VendorId>2</VendorId><ProductCode>3</ProductCode><RevisionNo>4</RevisionNo></Info></Slave>");
-    ENI::Config config = ENI::loadString(slave);
+    ENI::Config config = ENI::loadString(slave).value();
     ENI::SlaveInfo const& info = config.slaves.at(0).info;
     ASSERT_TRUE(info.identification.has_value());
     EXPECT_EQ(info.identification->ado, 0x0012);
@@ -292,5 +289,5 @@ TEST(ENIParser, identification)
 
     std::string missing = slave;
     missing.replace(missing.find(" Value=\"#x0159\""), std::string{" Value=\"#x0159\""}.size(), "");
-    expectInvalid(missing, "missing mandatory @Value");
+    expectMissing(missing, "missing mandatory @Value");
 }

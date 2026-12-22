@@ -30,24 +30,24 @@ TEST(Protocol, transition_string_round_trip)
     for (uint16_t bit = 0; bit < 15; ++bit)
     {
         transition::Type t = static_cast<transition::Type>(1 << bit);
-        ASSERT_EQ(transition::fromString(transition::toString(t)), t);
+        ASSERT_EQ(transition::fromString(transition::toString(t)).value(), t);
     }
     ASSERT_STREQ(transition::toString(transition::SO), "SO");
     ASSERT_STREQ(transition::toString(transition::NONE), "NONE");
-    ASSERT_THROW(transition::fromString("XX"), std::invalid_argument);
-    ASSERT_THROW(transition::fromString(""),   std::invalid_argument);
+    ASSERT_EQ(transition::fromString("XX").error(), std::errc::invalid_argument);
+    ASSERT_EQ(transition::fromString("").error(),   std::errc::invalid_argument);
 }
 
 
 TEST(Protocol, transition_between_states)
 {
-    ASSERT_EQ(transition::between(State::INIT,        State::PRE_OP),      transition::IP);
-    ASSERT_EQ(transition::between(State::PRE_OP,      State::SAFE_OP),     transition::PS);
-    ASSERT_EQ(transition::between(State::SAFE_OP,     State::OPERATIONAL), transition::SO);
-    ASSERT_EQ(transition::between(State::OPERATIONAL, State::INIT),        transition::OI);
-    ASSERT_EQ(transition::between(State::INIT,        State::BOOT),        transition::IB);
-    ASSERT_EQ(transition::between(State::BOOT,        State::PRE_OP),      transition::NONE);
-    ASSERT_EQ(transition::between(State::INIT,        State::OPERATIONAL), transition::NONE);
+    ASSERT_EQ(transition::between(State::INIT,        State::PRE_OP).value(),      transition::IP);
+    ASSERT_EQ(transition::between(State::PRE_OP,      State::SAFE_OP).value(),     transition::PS);
+    ASSERT_EQ(transition::between(State::SAFE_OP,     State::OPERATIONAL).value(), transition::SO);
+    ASSERT_EQ(transition::between(State::OPERATIONAL, State::INIT).value(),        transition::OI);
+    ASSERT_EQ(transition::between(State::INIT,        State::BOOT).value(),        transition::IB);
+    ASSERT_EQ(transition::between(State::BOOT,        State::PRE_OP).error(),      std::errc::no_such_file_or_directory);
+    ASSERT_EQ(transition::between(State::INIT,        State::OPERATIONAL).error(), std::errc::no_such_file_or_directory);
 }
 
 
