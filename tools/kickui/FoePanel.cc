@@ -67,18 +67,18 @@ namespace kickcat::kickui
                 {
                     name = filesystem::filename(path);
                 }
-                try
+                result<std::vector<uint8_t>> file = filesystem::readFile(path);
+                if (file)
                 {
-                    std::vector<uint8_t> file = filesystem::readFile(path);
                     message_.clear();
                     started_    = true;
                     pull_       = false;
                     cancelling_ = false;
-                    session.writeFoE(device.index, name, password_, bootstrap_, std::move(file));
+                    session.writeFoE(device.index, name, password_, bootstrap_, std::move(*file));
                 }
-                catch (std::exception const& e)
+                else
                 {
-                    message_ = "Cannot read " + path + ": " + e.what();
+                    message_ = "Cannot read " + path + ": " + file.error().message();
                 }
             }
         }
@@ -151,13 +151,10 @@ namespace kickcat::kickui
             {
                 saved_ = true;
                 std::vector<uint8_t> file = session.takeFoeFile(slave_index);
-                try
+                result<void> written = filesystem::writeFile(save_path_, file.data(), file.size());
+                if (not written)
                 {
-                    filesystem::writeFile(save_path_, file.data(), file.size());
-                }
-                catch (std::exception const& e)
-                {
-                    message_ = "Cannot write " + save_path_ + ": " + e.what();
+                    message_ = "Cannot write " + save_path_ + ": " + written.error().message();
                     return;
                 }
             }

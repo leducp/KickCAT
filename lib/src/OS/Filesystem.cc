@@ -40,16 +40,26 @@ namespace kickcat::filesystem
         return leaf.substr(dot);
     }
 
-    std::vector<std::string> listFilesRecursive(std::string const& directory)
+    result<std::vector<std::string>> listFilesRecursive(std::string const& directory)
     {
+        result<std::vector<Entry>> entries = list(directory);
+        if (not entries)
+        {
+            return unexpected{entries.error()};
+        }
+
         std::vector<std::string> files;
-        for (auto const& entry : list(directory))
+        for (auto const& entry : *entries)
         {
             std::string path = join(directory, entry.name);
             if (entry.is_directory)
             {
-                std::vector<std::string> nested = listFilesRecursive(path);
-                files.insert(files.end(), nested.begin(), nested.end());
+                result<std::vector<std::string>> nested = listFilesRecursive(path);
+                if (not nested)
+                {
+                    return nested;
+                }
+                files.insert(files.end(), nested->begin(), nested->end());
                 continue;
             }
             files.push_back(path);
@@ -70,8 +80,8 @@ namespace kickcat::filesystem
         return directory + "/" + name;
     }
 
-    void writeFile(std::string const& path, std::string const& content)
+    result<void> writeFile(std::string const& path, std::string const& content)
     {
-        writeFile(path, content.data(), content.size());
+        return writeFile(path, content.data(), content.size());
     }
 }

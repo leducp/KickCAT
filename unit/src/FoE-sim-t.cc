@@ -35,7 +35,7 @@ namespace
         void SetUp() override
         {
             resetMockClock();
-            filesystem::createDirectory(DIR);
+            ASSERT_TRUE(filesystem::createDirectory(DIR));
         }
 
         void TearDown() override
@@ -45,20 +45,21 @@ namespace
             link_.reset();
             loopback_.reset();
             sim_.reset();
-            filesystem::removeFile(CONFIG);
-            filesystem::removeFile(ASYMMETRIC_ESI);
-            filesystem::removeFile(BOOT_ESI);
-            for (auto const& entry : filesystem::list(DIR))
+            EXPECT_TRUE(filesystem::removeFile(CONFIG));
+            EXPECT_TRUE(filesystem::removeFile(ASYMMETRIC_ESI));
+            EXPECT_TRUE(filesystem::removeFile(BOOT_ESI));
+            std::vector<filesystem::Entry> entries = filesystem::list(DIR).value();
+            for (auto const& entry : entries)
             {
-                filesystem::removeFile(filesystem::join(DIR, entry.name));
+                EXPECT_TRUE(filesystem::removeFile(filesystem::join(DIR, entry.name)));
             }
-            filesystem::removeDirectory(DIR);
+            EXPECT_TRUE(filesystem::removeDirectory(DIR));
         }
 
         // The ESI fixture sits beside the binary, as does the config.
         void start(std::string const& extra_params = "", std::string const& esi = ESI)
         {
-            filesystem::writeFile(CONFIG, "{\"esi\": \"" + esi + "\", \"foe_dir\": \"" + DIR + "\"" + extra_params + "}");
+            ASSERT_TRUE(filesystem::writeFile(CONFIG, "{\"esi\": \"" + esi + "\", \"foe_dir\": \"" + DIR + "\"" + extra_params + "}"));
 
             sim_ = std::make_unique<sim::SimulatedSlave>(sim::buildSlave(CONFIG));
             sim_->slave->start();
@@ -92,7 +93,7 @@ TEST_F(FoESimTest, write_then_read)
     std::iota(file.begin(), file.end(), uint8_t{3});
 
     bus_->writeFoE(slave(), "fw.bin", 0, file);
-    ASSERT_EQ(file, filesystem::readFile(filesystem::join(DIR, "fw.bin")));
+    ASSERT_EQ(file, filesystem::readFile(filesystem::join(DIR, "fw.bin")).value());
 
     std::vector<uint8_t> read_back;
     bus_->readFoE(slave(), "fw.bin", 0, read_back);
@@ -136,20 +137,20 @@ TEST_F(FoESimTest, password)
     }
 
     bus_->writeFoE(slave(), "fw.bin", 0x1234, {1, 2, 3});
-    ASSERT_EQ((std::vector<uint8_t>{1, 2, 3}), filesystem::readFile(filesystem::join(DIR, "fw.bin")));
+    ASSERT_EQ((std::vector<uint8_t>{1, 2, 3}), filesystem::readFile(filesystem::join(DIR, "fw.bin")).value());
 }
 
 TEST_F(FoESimTest, firmware_update_in_bootstrap)
 {
     // The fixture bootstrap mailbox matches the standard one: move it and make it asymmetric
     // (0x1800 256 bytes from the master, 0x1900 128 bytes to the master)
-    std::vector<uint8_t> raw = filesystem::readFile(ESI);
+    std::vector<uint8_t> raw = filesystem::readFile(ESI).value();
     std::string esi{raw.begin(), raw.end()};
     std::string const standard = "<BootStrap>0010800000148000</BootStrap>";
     std::size_t pos = esi.find(standard);
     ASSERT_NE(std::string::npos, pos);
     esi.replace(pos, standard.size(), "<BootStrap>0018000100198000</BootStrap>");
-    filesystem::writeFile(BOOT_ESI, esi);
+    ASSERT_TRUE(filesystem::writeFile(BOOT_ESI, esi));
 
     start("", BOOT_ESI);
     uint16_t standard_recv_offset = slave().mailbox.recv_offset;
@@ -164,7 +165,7 @@ TEST_F(FoESimTest, firmware_update_in_bootstrap)
     std::vector<uint8_t> firmware(500);
     std::iota(firmware.begin(), firmware.end(), uint8_t{11});
     bus_->writeFoE(slave(), "firmware.bin", 0, firmware);
-    ASSERT_EQ(firmware, filesystem::readFile(filesystem::join(DIR, "firmware.bin")));
+    ASSERT_EQ(firmware, filesystem::readFile(filesystem::join(DIR, "firmware.bin")).value());
 
     // Only FoE is served in the Bootstrap state
     uint32_t vendor_id = 0;
@@ -183,13 +184,13 @@ TEST_F(FoESimTest, firmware_update_in_bootstrap)
 TEST_F(FoESimTest, sdo_upload_client_buffer_too_small_then_next_request)
 {
     // A 24-byte send mailbox makes the upload of a 10-byte object a segmented one
-    std::vector<uint8_t> raw = filesystem::readFile(ESI);
+    std::vector<uint8_t> raw = filesystem::readFile(ESI).value();
     std::string esi{raw.begin(), raw.end()};
     std::string const from = "DefaultSize=\"128\" StartAddress=\"#x1400\"";
     std::size_t pos = esi.find(from);
     ASSERT_NE(std::string::npos, pos);
     esi.replace(pos, from.size(), "DefaultSize=\"24\" StartAddress=\"#x1400\"");
-    filesystem::writeFile(ASYMMETRIC_ESI, esi);
+    ASSERT_TRUE(filesystem::writeFile(ASYMMETRIC_ESI, esi));
 
     start("", ASYMMETRIC_ESI);
     ASSERT_EQ(24, slave().mailbox.send_size);
@@ -218,7 +219,7 @@ TEST_F(FoESimTest, sdo_upload_client_buffer_too_small_then_next_request)
 
 TEST_F(FoESimTest, missing_directory)
 {
-    filesystem::writeFile(CONFIG, "{\"esi\": \"ecat402-drive.xml\", \"foe_dir\": \"no_such_dir\"}");
+    ASSERT_TRUE(filesystem::writeFile(CONFIG, "{\"esi\": \"ecat402-drive.xml\", \"foe_dir\": \"no_such_dir\"}"));
     ASSERT_THROW(sim::buildSlave(CONFIG), std::runtime_error);
 }
 
@@ -232,7 +233,7 @@ TEST_P(FoESimAsymmetricTest, mailbox_sizes)
     auto [receive, send] = GetParam();
 
     // Fixture: 128-byte receive/send mailboxes at 0x1000/0x1400.
-    std::vector<uint8_t> raw = filesystem::readFile(ESI);
+    std::vector<uint8_t> raw = filesystem::readFile(ESI).value();
     std::string esi{raw.begin(), raw.end()};
     auto resize = [&](std::string const& address, int size)
     {
@@ -243,7 +244,7 @@ TEST_P(FoESimAsymmetricTest, mailbox_sizes)
     };
     resize("#x1000", receive);
     resize("#x1400", send);
-    filesystem::writeFile(ASYMMETRIC_ESI, esi);
+    ASSERT_TRUE(filesystem::writeFile(ASYMMETRIC_ESI, esi));
 
     start("", ASYMMETRIC_ESI);
     ASSERT_EQ(receive, slave().mailbox.recv_size);

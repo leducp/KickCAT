@@ -95,15 +95,13 @@ int main(int argc, char* argv[])
     std::vector<uint8_t> content;
     if (command == "write")
     {
-        try
+        result<std::vector<uint8_t>> read = filesystem::readFile(file);
+        if (not read)
         {
-            content = filesystem::readFile(file);
-        }
-        catch (std::exception const& e)
-        {
-            std::cerr << "Cannot read " << file << ": " << e.what() << std::endl;
+            std::cerr << "Cannot read " << file << ": " << read.error().message() << std::endl;
             return 1;
         }
+        content = std::move(*read);
         if (content.size() > std::numeric_limits<uint32_t>::max())
         {
             std::cerr << file << " is too big for FoE" << std::endl;
@@ -243,13 +241,10 @@ int main(int argc, char* argv[])
 
     if (command == "read")
     {
-        try
+        result<void> written = filesystem::writeFile(file, content.data(), content.size());
+        if (not written)
         {
-            filesystem::writeFile(file, content.data(), content.size());
-        }
-        catch (std::exception const& e)
-        {
-            std::cerr << "Cannot write " << file << ": " << e.what() << std::endl;
+            std::cerr << "Cannot write " << file << ": " << written.error().message() << std::endl;
             return 1;
         }
         printf("Read '%s' (%zu bytes) into %s\n", name.c_str(), content.size(), file.c_str());

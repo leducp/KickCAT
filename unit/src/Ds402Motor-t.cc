@@ -51,7 +51,7 @@ namespace
             resetMockClock(); // do not leak burnt mock time into the suites that follow
             if (not temp_config_.empty())
             {
-                filesystem::removeFile(temp_config_);
+                EXPECT_TRUE(filesystem::removeFile(temp_config_));
             }
         }
 
@@ -60,8 +60,8 @@ namespace
         std::string writeConfig(std::string const& name, std::string const& extra_params)
         {
             temp_config_ = name; // beside the binary, next to the fixture its esi refers to
-            filesystem::writeFile(temp_config_,
-                "{\"esi\": \"ecat402-drive.xml\", \"ds402_motor\": true" + extra_params + "}");
+            EXPECT_TRUE(filesystem::writeFile(temp_config_,
+                "{\"esi\": \"ecat402-drive.xml\", \"ds402_motor\": true" + extra_params + "}"));
             return temp_config_;
         }
 

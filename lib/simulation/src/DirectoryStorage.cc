@@ -52,13 +52,9 @@ namespace kickcat::sim
 
             uint32_t commit() override
             {
-                try
-                {
-                    // The name comes from the network: a link planted in the directory shall not make the simulator
-                    // (possibly privileged) write anything outside of it
-                    filesystem::writeRegularFile(path_, content_.data(), content_.size());
-                }
-                catch (std::exception const&)
+                // The name comes from the network: a link planted in the directory shall not make the simulator
+                // (possibly privileged) write anything outside of it
+                if (not filesystem::writeRegularFile(path_, content_.data(), content_.size()))
                 {
                     return FoE::result::ACCESS_DENIED;
                 }
@@ -117,15 +113,13 @@ namespace kickcat::sim
             return {FoE::result::NOT_FOUND, nullptr};
         }
 
-        try
-        {
-            // Same as for a write: never follow a link planted in the directory
-            return {0, std::make_unique<Reader>(filesystem::readRegularFile(path))};
-        }
-        catch (std::exception const&)
+        // Same as for a write: never follow a link planted in the directory
+        result<std::vector<uint8_t>> content = filesystem::readRegularFile(path);
+        if (not content)
         {
             return {FoE::result::ACCESS_DENIED, nullptr};
         }
+        return {0, std::make_unique<Reader>(std::move(*content))};
     }
 
 

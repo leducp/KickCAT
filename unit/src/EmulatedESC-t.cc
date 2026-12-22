@@ -1,6 +1,7 @@
 #include <gtest/gtest.h>
 
 #include "kickcat/ESC/EmulatedESC.h"
+#include "kickcat/Error.h"
 #include "kickcat/LoopbackSocket.h"
 
 using namespace kickcat;
@@ -9,6 +10,14 @@ TEST(EmulatedESC, init)
 {
     EmulatedESC esc;
     ASSERT_EQ(esc.init(), 0);
+}
+
+TEST(EmulatedESC, missing_eeprom_file_throws_a_kickcat_error)
+{
+    EXPECT_THROW(EmulatedESC{"no_such_eeprom.bin"}, Error);
+
+    EmulatedESC esc;
+    EXPECT_THROW(esc.loadEeprom(std::string{"no_such_eeprom.bin"}), Error);
 }
 
 TEST(EmulatedESC, pdi_read_write_registers)

@@ -5,7 +5,6 @@
 #include <sys/stat.h>
 #include <unistd.h>
 
-#include "Error.h"
 #include "OS/Filesystem.h"
 
 namespace kickcat::filesystem
@@ -13,6 +12,11 @@ namespace kickcat::filesystem
     namespace
     {
         constexpr std::size_t CHUNK_SIZE = 64 * 1024;
+
+        unexpected<std::error_code> failure(int code)
+        {
+            return unexpected{std::error_code{code, std::generic_category()}};
+        }
     }
 
     bool exists(std::string const& path)
@@ -31,51 +35,39 @@ namespace kickcat::filesystem
         return S_ISDIR(info.st_mode);
     }
 
-    bool createDirectory(std::string const& path)
+    result<void> createDirectory(std::string const& path)
     {
-        if (::mkdir(path.c_str(), 0755) == 0)
+        if ((::mkdir(path.c_str(), 0755) == 0) or (errno == EEXIST))
         {
-            return true;
+            return {};
         }
-        if (errno == EEXIST)
-        {
-            return false;
-        }
-        THROW_SYSTEM_ERROR("mkdir()");
+        return failure(errno);
     }
 
-    bool removeFile(std::string const& path)
+    result<void> removeFile(std::string const& path)
     {
-        if (::unlink(path.c_str()) == 0)
+        if ((::unlink(path.c_str()) == 0) or (errno == ENOENT))
         {
-            return true;
+            return {};
         }
-        if (errno == ENOENT)
-        {
-            return false;
-        }
-        THROW_SYSTEM_ERROR("unlink()");
+        return failure(errno);
     }
 
-    bool removeDirectory(std::string const& path)
+    result<void> removeDirectory(std::string const& path)
     {
-        if (::rmdir(path.c_str()) == 0)
+        if ((::rmdir(path.c_str()) == 0) or (errno == ENOENT))
         {
-            return true;
+            return {};
         }
-        if (errno == ENOENT)
-        {
-            return false;
-        }
-        THROW_SYSTEM_ERROR("rmdir()");
+        return failure(errno);
     }
 
-    std::vector<Entry> list(std::string const& path)
+    result<std::vector<Entry>> list(std::string const& path)
     {
         DIR* directory = ::opendir(path.c_str());
         if (directory == nullptr)
         {
-            THROW_SYSTEM_ERROR("opendir()");
+            return failure(errno);
         }
 
         std::vector<Entry> entries;
@@ -107,7 +99,7 @@ namespace kickcat::filesystem
         ::closedir(directory);
         if (code != 0)
         {
-            THROW_SYSTEM_ERROR_CODE("readdir()", code);
+            return failure(code);
         }
         return entries;
     }
@@ -115,7 +107,7 @@ namespace kickcat::filesystem
     namespace
     {
         // Takes ownership of fd
-        std::vector<uint8_t> readAll(int fd)
+        result<std::vector<uint8_t>> readAll(int fd)
         {
             std::vector<uint8_t> content;
             struct stat info;
@@ -140,7 +132,7 @@ namespace kickcat::filesystem
                     }
                     int code = errno;
                     ::close(fd);
-                    THROW_SYSTEM_ERROR_CODE("read()", code);
+                    return failure(code);
                 }
                 content.insert(content.end(), chunk, chunk + count);
             }
@@ -150,7 +142,7 @@ namespace kickcat::filesystem
         }
 
         // Takes ownership of fd
-        void writeAll(int fd, void const* data, std::size_t size)
+        result<void> writeAll(int fd, void const* data, std::size_t size)
         {
             auto const* bytes = static_cast<uint8_t const*>(data);
             std::size_t written = 0;
@@ -165,70 +157,76 @@ namespace kickcat::filesystem
                     }
                     int code = errno;
                     ::close(fd);
-                    THROW_SYSTEM_ERROR_CODE("write()", code);
+                    return failure(code);
                 }
                 written += static_cast<std::size_t>(count);
             }
 
             ::close(fd);
+            return {};
         }
 
-        // Closes fd and throws if it is not a regular file with a single name
-        void checkRegular(int fd)
+        // Closes fd and fails if it is not a regular file with a single name
+        result<void> checkRegular(int fd)
         {
             struct stat info;
             if (::fstat(fd, &info) != 0)
             {
                 int code = errno;
                 ::close(fd);
-                THROW_SYSTEM_ERROR_CODE("fstat()", code);
+                return failure(code);
             }
             if (not S_ISREG(info.st_mode))
             {
                 ::close(fd);
-                THROW_SYSTEM_ERROR_CODE("not a regular file", EINVAL);
+                return failure(EINVAL);
             }
             if (info.st_nlink > 1)
             {
                 ::close(fd);
-                THROW_SYSTEM_ERROR_CODE("file with several hard links", EMLINK);
+                return failure(EMLINK);
             }
+            return {};
         }
     }
 
-    std::vector<uint8_t> readFile(std::string const& path)
+    result<std::vector<uint8_t>> readFile(std::string const& path)
     {
         int fd = ::open(path.c_str(), O_RDONLY);
         if (fd < 0)
         {
-            THROW_SYSTEM_ERROR("open()");
+            return failure(errno);
         }
         return readAll(fd);
     }
 
-    void writeFile(std::string const& path, void const* data, std::size_t size)
+    result<void> writeFile(std::string const& path, void const* data, std::size_t size)
     {
         int fd = ::open(path.c_str(), O_WRONLY | O_CREAT | O_TRUNC, 0644);
         if (fd < 0)
         {
-            THROW_SYSTEM_ERROR("open()");
+            return failure(errno);
         }
-        writeAll(fd, data, size);
+        return writeAll(fd, data, size);
     }
 
-    std::vector<uint8_t> readRegularFile(std::string const& path)
+    result<std::vector<uint8_t>> readRegularFile(std::string const& path)
     {
         // O_NONBLOCK: opening a FIFO would otherwise wait for a writer before the type check
         int fd = ::open(path.c_str(), O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC);
         if (fd < 0)
         {
-            THROW_SYSTEM_ERROR("open()");
+            return failure(errno);
         }
-        checkRegular(fd);
+        result<void> regular = checkRegular(fd);
+        if (not regular)
+        {
+            return unexpected{regular.error()};
+        }
         return readAll(fd);
     }
 
-    void writeRegularFile(std::string const& path, void const* data, std::size_t size)
+    result<void> writeRegularFile(std::string const& path, void const* data, std::size_t size)
     {
         // The replacement takes the permissions of the file it replaces, else those of a new file (umask applied).
         // Only the rwx bits are kept: a set-user-ID file replaced by a privileged process would run network content.
@@ -248,7 +246,7 @@ namespace kickcat::filesystem
             fd = ::open(temporary.c_str(), O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC, mode);
             if ((fd < 0) and ((errno != EEXIST) or (attempt >= 100)))
             {
-                THROW_SYSTEM_ERROR("open()");
+                return failure(errno);
             }
         }
         if (keep_mode and (::fchmod(fd, mode) != 0))    // open() applied the umask
@@ -256,24 +254,22 @@ namespace kickcat::filesystem
             int code = errno;
             ::close(fd);
             ::unlink(temporary.c_str());
-            THROW_SYSTEM_ERROR_CODE("fchmod()", code);
+            return failure(code);
         }
 
-        try
-        {
-            writeAll(fd, data, size);
-        }
-        catch (...)
+        result<void> written = writeAll(fd, data, size);
+        if (not written)
         {
             ::unlink(temporary.c_str());
-            throw;
+            return written;
         }
 
         if (::rename(temporary.c_str(), path.c_str()) != 0)
         {
             int code = errno;
             ::unlink(temporary.c_str());
-            THROW_SYSTEM_ERROR_CODE("rename()", code);
+            return failure(code);
         }
+        return {};
     }
 }
