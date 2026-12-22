@@ -80,11 +80,18 @@ namespace kickcat
                     return true;
                 }
 
-                size_t const reply_size = std::min(msg->size(), sizeof(frame) - sizeof(EthercatHeader));
-                header->type = EthercatType::MAILBOX;
-                header->len  = reply_size & 0x7ff;
-                std::memcpy(frame + sizeof(EthercatHeader), msg->data(), reply_size);
-                socket_->sendTo(frame, static_cast<int32_t>(reply_size + sizeof(EthercatHeader)), msg->gatewayIndex());
+                uint8_t const* reply = msg->data();
+                uint8_t const* const end = reply + msg->size();
+                while (reply < end)
+                {
+                    size_t const size = sizeof(mailbox::Header) + pointData<mailbox::Header>(reply)->len;
+                    size_t const reply_size = std::min(size, sizeof(frame) - sizeof(EthercatHeader));
+                    header->type = EthercatType::MAILBOX;
+                    header->len  = reply_size & 0x7ff;
+                    std::memcpy(frame + sizeof(EthercatHeader), reply, reply_size);
+                    socket_->sendTo(frame, static_cast<int32_t>(reply_size + sizeof(EthercatHeader)), msg->gatewayIndex());
+                    reply += size;
+                }
 
                 return true;
             }),

@@ -112,7 +112,8 @@ namespace kickcat::mailbox::request
 
 
     /// \brief Handle message that are processed through a Mailbox gateway (cf. ETG.8200)
-    /// \details Gateway message are standard mailbox messages that are not processed locally
+    /// \details Gateway message are standard mailbox messages that are not processed locally.
+    ///          Once completed, data() holds every reply of the request, one after the other.
     class GatewayMessage final : public AbstractMessage
     {
     public:

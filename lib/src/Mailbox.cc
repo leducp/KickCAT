@@ -329,12 +329,13 @@ namespace kickcat::mailbox::request
         auto const* header = pointData<mailbox::Header>(received);
 
         // Check if the message is associated to our gateway request
-        if (header->address != header_->address)
+        uint16_t const tag = mailbox::GATEWAY_MESSAGE_MASK | gateway_index_;
+        if (header->address != tag)
         {
             return ProcessingResult::NOOP;
         }
 
-        // It is the reply to this request: store the result and set back the address field
+        // It is a reply to this request: store the result and set back the address field
         int32_t size = header->len + sizeof(mailbox::Header);
         if (size > static_cast<int32_t>(send_size_))
         {
@@ -343,13 +344,23 @@ namespace kickcat::mailbox::request
                 gateway_index_, size, send_size_);
             return ProcessingResult::NOOP;
         }
-        // On an asymmetric mailbox the reply can be larger than the request buffer, so this resize
-        // may reallocate: header_ has to follow the new storage.
-        data_.resize(size);
-        std::memcpy(data_.data(), received, size);
-        header_ = pointData<mailbox::Header>(data_.data());
-
+        if (header_->address == tag)
+        {
+            data_.clear(); // first reply: it replaces the request
+        }
+        std::size_t const offset = data_.size();
+        data_.insert(data_.end(), received, received + size);
+        header_ = pointData<mailbox::Header>(data_.data() + offset);
         header_->address = address_;
+
+        // An SDO information list may take several messages
+        auto const* coe = pointData<CoE::Header>(header_);
+        if ((header_->type == mailbox::Type::CoE) and (header_->len >= sizeof(CoE::Header) + sizeof(CoE::ServiceDataInfo))
+            and (coe->service == CoE::Service::SDO_INFORMATION) and (pointData<CoE::ServiceDataInfo>(coe)->fragments_left > 0))
+        {
+            rearmTimeout();
+            return ProcessingResult::FINALIZE_AND_KEEP;
+        }
 
         status_ = MessageStatus::SUCCESS;
         return ProcessingResult::FINALIZE;
@@ -591,6 +602,7 @@ namespace kickcat::mailbox::response
         reply_size_ = configured_size;
         process();
 
+        std::vector<uint8_t> replies;
         for (auto reply = popReply(); not reply.empty(); reply = popReply())
         {
             auto* reply_header = pointData<mailbox::Header>(reply.data());
@@ -602,12 +614,15 @@ namespace kickcat::mailbox::response
 
             // The handlers answer in a buffer of the reply size: send only what the reply uses.
             std::size_t const used = sizeof(mailbox::Header) + reply_header->len;
-            reply.resize(std::min(reply.size(), used));
-            return std::make_shared<mailbox::request::GatewayMessage>(std::move(reply), gateway_index);
+            replies.insert(replies.end(), reply.begin(), reply.begin() + used);
         }
 
-        gateway_error("Dictionary produced no reply (gateway_index=%u)\n", gateway_index);
-        return nullptr;
+        if (replies.empty())
+        {
+            gateway_error("Dictionary produced no reply (gateway_index=%u)\n", gateway_index);
+            return nullptr;
+        }
+        return std::make_shared<mailbox::request::GatewayMessage>(std::move(replies), gateway_index);
     }
 
 
