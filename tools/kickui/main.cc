@@ -1234,7 +1234,7 @@ namespace kickcat::kickui
                 }
             }
 
-            if (ImGui::BeginTable("##tiles", 4, ImGuiTableFlags_SizingStretchSame))
+            if (ImGui::BeginTable("##tiles", 5, ImGuiTableFlags_SizingStretchSame))
             {
                 char value[32];
                 ImGui::TableNextColumn();
@@ -1257,6 +1257,9 @@ namespace kickcat::kickui
                     lost_ink = color::WARN;
                 }
                 tile("Lost links", value, lost_ink);
+                ImGui::TableNextColumn();
+                std::snprintf(value, sizeof(value), "%d ms", cycle_ms_);
+                tile("Cycle", value);
                 ImGui::EndTable();
             }
 
@@ -1342,7 +1345,7 @@ namespace kickcat::kickui
 
         void links(std::shared_ptr<const BusSnapshot> const& snap)
         {
-            section("Links", "lost links and receive errors per port, since connect or the last reset");
+            section("Links", "lost links and receive errors of both ends of each cable, since connect or the last reset");
             char const* reset_reason = nullptr;
             if (not session_.isConnected())
             {
@@ -1357,69 +1360,104 @@ namespace kickcat::kickui
             {
                 return;
             }
-            if (not ImGui::BeginTable("##links", 6, ImGuiTableFlags_Borders | ImGuiTableFlags_RowBg | ImGuiTableFlags_SizingStretchProp))
+            if (not ImGui::BeginTable("##links", 4, ImGuiTableFlags_Borders | ImGuiTableFlags_RowBg | ImGuiTableFlags_SizingStretchProp))
             {
                 return;
             }
-            ImGui::TableSetupColumn("Slave", ImGuiTableColumnFlags_WidthFixed, px(130.0f));
-            for (int p = 0; p < 4; ++p)
-            {
-                char header[16];
-                std::snprintf(header, sizeof(header), "Port %d", p);
-                ImGui::TableSetupColumn(header);
-            }
-            ImGui::TableSetupColumn("AL status", ImGuiTableColumnFlags_WidthStretch, 2.0f);
+            ImGui::TableSetupColumn("Link", ImGuiTableColumnFlags_WidthStretch, 3.0f);
+            ImGui::TableSetupColumn("Status");
+            ImGui::TableSetupColumn("Lost");
+            ImGui::TableSetupColumn("RX errors");
             ImGui::TableHeadersRow();
+
+            struct End
+            {
+                int slave;
+                int port;
+            };
+            auto portName = [&](End end)
+            {
+                return "S" + std::to_string(slaveLabel(end.slave)) + " port " + std::to_string(end.port);
+            };
+            std::vector<std::array<bool, 4>> shown(snap->slaves.size(), {false, false, false, false});
+            auto row = [&](std::string const& name, bool up, std::vector<End> const& ends)
+            {
+                uint64_t lost = 0;
+                uint64_t errors = 0;
+                char const* at_least = "";
+                std::string detail;
+                for (End const& end : ends)
+                {
+                    SlaveErrorStats const& stats = snap->slaves[end.slave].stats;
+                    shown[end.slave][end.port] = true;
+                    lost   += stats.lost_total[end.port];
+                    errors += stats.rxerr_total[end.port];
+                    detail += portName(end) + ": " + std::to_string(stats.lost_total[end.port]) + " lost links, "
+                            + std::to_string(stats.rxerr_total[end.port]) + " receive errors\n";
+                    if (stats.saturated)
+                    {
+                        at_least = "+";
+                        detail += "S" + std::to_string(slaveLabel(end.slave)) + ": a counter saturated, these are minimums\n";
+                    }
+                }
+                ImGui::TableNextRow();
+                ImGui::TableNextColumn();
+                ImGui::Selectable(name.c_str(), false, ImGuiSelectableFlags_SpanAllColumns);
+                ImGui::SetItemTooltip("%s", detail.c_str());
+                ImGui::TableNextColumn();
+                if (up)
+                {
+                    ImGui::TextColored(COLOR_GREEN, "up");
+                }
+                else
+                {
+                    ImGui::TextColored(COLOR_RED, "no link");
+                }
+                for (uint64_t count : {lost, errors})
+                {
+                    ImVec4 ink = vec(color::MUTED);
+                    if (count > 0)
+                    {
+                        ink = COLOR_YELLOW;
+                    }
+                    ImGui::TableNextColumn();
+                    ImGui::TextColored(ink, "%llu%s", static_cast<unsigned long long>(count), at_least);
+                }
+            };
+
+            // Topology nodes are aligned with the slaves; there is none when the tree could not be derived.
+            auto const& nodes = snap->topology.nodes;
+            PortRouting const routing = computePortRouting(snap->topology);
+            for (int i = 0; i < static_cast<int>(nodes.size()); ++i)
+            {
+                End const entry{i, std::max(routing.upstream[i], 0)};
+                bool const up = routing.upstream[i] >= 0;
+                int parent = 0;
+                while ((parent < i) and (nodes[parent].address != nodes[i].parent_address))
+                {
+                    parent += 1;
+                }
+                if (parent == i)
+                {
+                    row("Master - " + portName(entry), up, {entry});
+                }
+                else
+                {
+                    End const from{parent, routing.parent_port[i]};
+                    row(portName(from) + " - " + portName(entry), up, {from, entry});
+                }
+            }
+
+            // Ports out of the tree with something to tell: the return of a redundancy ring, an unplugged cable.
             for (int i = 0; i < static_cast<int>(snap->slaves.size()); ++i)
             {
                 SlaveSnapshot const& s = snap->slaves[i];
-                bool const err = (s.al_status & AL_ERROR_BIT) != 0;
-                ImGui::TableNextRow();
-                ImGui::TableNextColumn();
-                char const* suffix = "";
-                if (err)
-                {
-                    suffix = " ERR";
-                }
-                ImGui::TextColored(esmColor(s.al_status), "S%d  %s%s", slaveLabel(i), stateLabel(s.al_status), suffix);
                 for (int p = 0; p < 4; ++p)
                 {
-                    ImGui::TableNextColumn();
-                    ImGui::BeginGroup();
-                    if (s.port_com[p])
+                    if (not shown[i][p] and (s.port_com[p] or (s.stats.lost_total[p] > 0) or (s.stats.rxerr_total[p] > 0)))
                     {
-                        ImGui::TextColored(COLOR_GREEN, "up");
+                        row(portName({i, p}), s.port_com[p], {{i, p}});
                     }
-                    else
-                    {
-                        ImGui::TextDisabled("no link");
-                    }
-                    ImGui::SameLine();
-                    ImVec4 counts = vec(color::MUTED);
-                    if ((s.stats.lost_total[p] > 0) or (s.stats.rxerr_total[p] > 0))
-                    {
-                        counts = COLOR_YELLOW;
-                    }
-                    ImGui::TextColored(counts, "%llu/%llu",
-                                       static_cast<unsigned long long>(s.stats.lost_total[p]),
-                                       static_cast<unsigned long long>(s.stats.rxerr_total[p]));
-                    ImGui::EndGroup();
-                    ImGui::SetItemTooltip("Port %d: %llu lost links, %llu receive errors", p,
-                                          static_cast<unsigned long long>(s.stats.lost_total[p]),
-                                          static_cast<unsigned long long>(s.stats.rxerr_total[p]));
-                }
-                ImGui::TableNextColumn();
-                if (err)
-                {
-                    ImGui::TextColored(COLOR_RED, "0x%04X %s", s.stats.al_status_code, ALStatus_to_string(s.stats.al_status_code));
-                }
-                if (s.stats.saturated)
-                {
-                    ImGui::TextColored(COLOR_RED, "counters saturated");
-                }
-                if (not err and not s.stats.saturated)
-                {
-                    ImGui::TextDisabled("-");
                 }
             }
             ImGui::EndTable();
@@ -1683,7 +1721,10 @@ namespace kickcat::kickui
             if (al & AL_ERROR_BIT)
             {
                 beginBox(Tone::bad);
-                ImGui::Text("The slave reports an error in %s. Request a state to acknowledge it.", stateLabel(al));
+                auto const snap = session_.snapshot();
+                uint16_t const code = snap->slaves[slave->index].stats.al_status_code;
+                ImGui::Text("AL status 0x%04X, %s: the slave reports an error in %s. Request a state to acknowledge it.",
+                            code, ALStatus_to_string(code), stateLabel(al));
                 endBox();
             }
             std::string state_error = session_.stateActionError(slave->index);
