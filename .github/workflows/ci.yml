@@ -392,10 +392,22 @@ jobs:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           tag: ${{ github.ref_name }}
         run: |
+          options=(--generate-notes)
+          if [[ "$tag" == *-rc* ]]; then
+            options+=(--prerelease)
+          else
+            # The notes start from the previous release by default: here, the last rc.
+            previous=$(gh release list --repo="$GITHUB_REPOSITORY" --limit 100 --json tagName \
+                --jq '[.[].tagName | select(contains("-rc") | not)][0] // empty')
+            if [ -n "$previous" ]; then
+              options+=(--notes-start-tag "$previous")
+            fi
+          fi
+
           gh release create "$tag" wheelhouse/*.whl conan-package/*.tgz \
               --repo="$GITHUB_REPOSITORY" \
               --title="${GITHUB_REPOSITORY#*/} ${tag#v}" \
-              --generate-notes
+              "${options[@]}"
 
       - name: Publish the wheels on PyPI
         uses: pypa/gh-action-pypi-publish@v1.12.4
