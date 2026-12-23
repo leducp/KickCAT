@@ -63,7 +63,7 @@ answers or if a slave refuses a state.
 Opening nominal interface:   tap_nominal
 Opening redundant interface: None
 Found 1 slave(s)
-1001  pre-op    vendor 0x0000079a  product 0x00defede  KickCAT slave stack example
+1001  pre-op    vendor 0x000006a5  product 0x00defede  KickCAT slave stack example
 ```
 
 !!! tip "Try it"
