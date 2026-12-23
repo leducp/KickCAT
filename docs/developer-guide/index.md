@@ -5,15 +5,17 @@
       path for your task.
     - Each page explains a problem, the available options and why KickCAT chose its
       design. The headers provide the full API.
-    - New to EtherCAT? Read the [EtherCAT basics](ethercat/index.md) first.
+    - You need to read C++ and to have built a CMake project.
+    - New to EtherCAT? Read [EtherCAT in ten minutes](../get-started/ethercat-in-ten-minutes.md)
+      first.
 
 ## Reading paths
 
 | To... | Read, in order |
 |---|---|
-| Understand KickCAT as a whole | [The big picture](architecture/big-picture.md) → [Overview and principles](architecture/principles.md) → [A map of the code](architecture/code-map.md) |
+| Understand KickCAT as a whole | [The big picture](architecture/big-picture.md) → [Principles](architecture/principles.md) → [A map of the code](architecture/code-map.md) |
 | Work on the master | [The master](architecture/master.md) → [Transport](architecture/transport.md) → [Mailboxes in KickCAT](architecture/mailboxes.md) → [Distributed clocks](architecture/distributed-clocks.md) |
-| Work on the slave stack or port a board | [The slave stack](architecture/slave.md) → [From XML to bytes](architecture/device-descriptions.md) → [Operating systems and porting](architecture/platform.md) |
+| Work on the slave stack or port a board | [The slave stack](architecture/slave.md) → [Mailboxes in KickCAT](architecture/mailboxes.md) → [From XML to bytes](architecture/device-descriptions.md) → [Operating systems and porting](architecture/platform.md) |
 | Work on the simulator | [Simulation internals](architecture/emulation.md) → [Transport](architecture/transport.md) |
 | Change anything | [Testing a change](contributing/testing.md) → [Guidelines](contributing/index.md) |
 
@@ -35,9 +37,9 @@ process.
 
 | Page | What you learn |
 |---|---|
-| [EtherCAT basics](ethercat/index.md) | Eight short pages on the EtherCAT you need: frames, the slave controller, states, process data, mailboxes, clocks and device files. |
+| [EtherCAT basics](ethercat/index.md) | One topic per page, in more depth than the introduction: frames, the slave controller, states, process data, mailboxes, clocks and device files. |
 | [The big picture](architecture/big-picture.md) | The layers, the swappable boundaries, and how the same code runs on hardware or in simulation. |
-| [Overview and principles](architecture/principles.md) | What KickCAT is for, and the principles every page applies. |
+| [Principles](architecture/principles.md) | What KickCAT is for, and the principles every page applies. |
 | [A map of the code](architecture/code-map.md) | Build targets, directories, namespaces, and names that clash. |
 | [The master](architecture/master.md) | Startup through OP, the process image, and the cyclic loop. |
 | [Transport](architecture/transport.md) | How a datagram travels from the master and back, and how redundancy works. |

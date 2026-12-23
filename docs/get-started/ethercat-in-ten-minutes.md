@@ -126,4 +126,5 @@ them.
 ## Next
 
 - Exchange the same data with an emulated board: [Your first bus](first-bus.md).
+- Write your own master: [Tutorials](../tutorials/index.md).
 - One topic at a time, in more depth: [EtherCAT basics](../developer-guide/ethercat/index.md).

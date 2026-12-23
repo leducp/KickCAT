@@ -33,7 +33,7 @@ The scope of a test affects what a failure tells you.
 Test a behavior at the lowest layer where you can observe it. Use both stacks with
 the emulator when a test needs both master and slave behavior.
 
-The hardware interfaces described in [Overview and principles](../architecture/principles.md) support both
+The hardware interfaces described in [Principles](../architecture/principles.md) support both
 approaches. A unit test can replace one interface with a mock. An integration test
 can run the stacks with a software ESC and network.
 

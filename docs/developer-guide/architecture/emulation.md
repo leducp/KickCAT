@@ -34,7 +34,7 @@ KickCAT uses hardware emulation.
 
 The slave uses `AbstractESC`, so an emulated ESC can replace a LAN9252 or XMC4800.
 The master uses `AbstractSocket`, so a software network can replace a network card.
-The protocol code between them runs unchanged. See [Overview and principles](principles.md).
+The protocol code between them runs unchanged. See [Principles](principles.md).
 
 The emulator must model the registers used by the slave stack and the network
 behavior seen by the master. The same emulator can then test both stacks, including

@@ -103,7 +103,7 @@ You can run the example with an emulated board. See [Your first bus](../../get-s
 ## In KickCAT
 
 The KickCAT master runs on a host operating system. The slave stack runs on a
-microcontroller connected to an ESC. See [Overview and principles](../architecture/principles.md).
+microcontroller connected to an ESC. See [Principles](../architecture/principles.md).
 
 ## Where to go next
 

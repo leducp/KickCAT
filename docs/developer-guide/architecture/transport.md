@@ -26,7 +26,7 @@ The transport layer has three tasks.
 
 Sending each request separately would add a round trip of tens of microseconds per
 request. KickCAT queues requests, sends them together, and passes replies to
-callbacks. Its blocking calls use the same operations (see [Overview and principles](principles.md)).
+callbacks. Its blocking calls use the same operations (see [Principles](principles.md)).
 
 ## Three layers
 

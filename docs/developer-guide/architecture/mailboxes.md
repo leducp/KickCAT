@@ -33,7 +33,7 @@ There are two common ways to handle a pending request.
   for completion.
 
 KickCAT uses state objects for both interfaces. A blocking helper waits for the
-object to finish. The application controls the loop (see [Overview and principles](principles.md)).
+object to finish. The application controls the loop (see [Principles](principles.md)).
 
 ## Two sides, one protocol codebase
 

@@ -5,7 +5,7 @@
       simulator.
     - Every part puts its headers under a `kickcat/` include directory. The source
       directory identifies which part a header belongs to; the include path does not.
-    - Some names appear two or three times, such as `Slave`, `Link` and `Frame`.
+    - Some names appear several times, such as `Slave`, `Mailbox` and `Link`.
 
 ## Build targets
 
@@ -36,6 +36,11 @@ part a header belongs to from its include path alone:
 | `kickcat::Slave` | The master's record of one remote slave: addresses, EEPROM contents, mailbox, process image offsets | `kickcat/Slave.h` |
 | `kickcat::slave::Slave` | The slave stack on a device: state machine, process data and mailbox for one ESC | `kickcat/slave/Slave.h` |
 | `kickcat::ENI::Slave` | One slave entry of a parsed ENI file | `kickcat/ENI/Config.h` |
+| `kickcat::mailbox::request::Mailbox` | The master's queue of mailbox requests for one slave | `kickcat/Mailbox.h` |
+| `kickcat::mailbox::response::Mailbox` | The device's mailbox, with the handlers that answer requests | `kickcat/Mailbox.h` |
+| `kickcat::ENI::Mailbox`, `kickcat::ESI::Mailbox` | The mailbox settings read from an ENI or ESI file | `kickcat/ENI/Config.h`, `kickcat/ESI/Device.h` |
+| `kickcat::ESM::StateMachine` | The EtherCAT state machine of a slave | `kickcat/ESM.h` |
+| `kickcat::CoE::CiA::DS402::StateMachine` | The state machine of a CiA 402 drive | `kickcat/CoE/CiA/DS402/StateMachine.h` |
 | `kickcat::Link` | The master's transport | `kickcat/Link.h` |
 | `kickcat::sim::Link` | One cable in a simulator topology | `kickcat/simulation/Topology.h` |
 | `kickcat::Frame` | An EtherCAT frame, built or read by the master | `kickcat/Frame.h` |
@@ -87,7 +92,7 @@ both stacks: the ESI parser, emulated slave, loopback transport, and master.
 ## Where to go next
 
 - The layers and boundaries: [The big picture](big-picture.md).
-- The principles behind this layout: [Overview and principles](principles.md).
+- The principles behind this layout: [Principles](principles.md).
 - The master, from discovery to OP: [The master](master.md).
 - The slave stack: [The slave stack](slave.md).
 - The list of all chapters: [the guide's index](../index.md).

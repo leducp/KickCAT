@@ -4,7 +4,6 @@
 >
 > You will learn:
 >
-> - how the master's `Slave` and the slave stack's `Slave` differ
 > - how the application calls the stack
 > - how the state machine checks requests to enter OP
 > - how the application accesses mapped PDOs
@@ -14,14 +13,8 @@ The ESC processes frames as described in [Inside a slave: the ESC](../ethercat/i
 microcontroller software implements the ESM from [The EtherCAT state machine](../ethercat/state-machine.md)
 and accesses the ESC through the PDI.
 
-## Two classes named Slave
-
-- On the master, `kickcat::Slave` stores one slave's station address, EEPROM
-  contents, request mailbox, and process image offsets.
-- On the device, `kickcat::slave::Slave` handles the mailbox, runs the state
-  machine, and copies process data between the ESC and application.
-
-See [The master](master.md) for the master-side record.
+On this page, `Slave` is `kickcat::slave::Slave`, which runs on the device. The master has
+another class with that name, see [Names that clash](code-map.md#names-that-clash).
 
 ## The problem: a small device on a strict master
 
@@ -41,7 +34,7 @@ and support both types of register access through one interface.
 ## What the application gives, what the stack does
 
 The application creates the objects and chooses where to allocate its buffers. The
-stack keeps pointers to these objects (see [Overview and principles](principles.md)).
+stack keeps pointers to these objects (see [Principles](principles.md)).
 
 ```mermaid
 classDiagram
@@ -235,7 +228,7 @@ On the host, `od_generator` reads the ESI file in XML and generates
 `od_populator.cc`, which defines `CoE::createOD()`. The firmware therefore needs
 no XML parser at boot. The generator calls `CoE::validateDictionary` and rejects
 entries the SDO server cannot handle safely. The SDO server relies on this check
-and does not repeat it during the cycle. See [Overview and principles](principles.md) and
+and does not repeat it during the cycle. See [Principles](principles.md) and
 [From XML to bytes](device-descriptions.md).
 
 ## Porting to a new ESC or board

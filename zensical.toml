@@ -50,7 +50,7 @@ nav = [
     ] },
     { "Architecture" = [
       { "The big picture" = "developer-guide/architecture/big-picture.md" },
-      { "Overview and principles" = "developer-guide/architecture/principles.md" },
+      { "Principles" = "developer-guide/architecture/principles.md" },
       { "A map of the code" = "developer-guide/architecture/code-map.md" },
       { "The master" = "developer-guide/architecture/master.md" },
       { "Transport" = "developer-guide/architecture/transport.md" },

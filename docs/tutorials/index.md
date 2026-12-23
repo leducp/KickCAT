@@ -6,8 +6,9 @@
     - They run against `network_simulator`, which emulates a Freedom K64F board. Pass a
       network card instead to run them on real hardware.
     - The code on each page comes from `examples/master/tutorial/`, which CI compiles.
-    - New to EtherCAT? Each page starts with a link to the
-      [EtherCAT basics](../developer-guide/ethercat/index.md) page it relies on.
+    - New to EtherCAT? Read [EtherCAT in ten minutes](../get-started/ethercat-in-ten-minutes.md)
+      first. Each page then links to the [EtherCAT basics](../developer-guide/ethercat/index.md)
+      page it relies on.
 
 ## What you build
 

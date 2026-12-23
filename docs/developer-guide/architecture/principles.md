@@ -1,4 +1,4 @@
-# Overview and principles
+# Principles
 
 !!! abstract "TL;DR"
     - The application owns the loop and the thread; the stack starts no thread.
