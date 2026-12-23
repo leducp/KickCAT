@@ -52,6 +52,10 @@ namespace kickcat
         nanoseconds forwardingDelay() const           { return forwarding_delay_; }
         void setForwardingDelay(nanoseconds delay)    { forwarding_delay_ = delay; }
 
+        // Port descriptor register (0x0007): 2 bits per port, 0 = not implemented,
+        // 1 = not configured, 2 = EBUS, 3 = MII. Defaults to 0xFF (4 MII ports).
+        void setPortDescriptor(uint8_t desc)          { memory_.port_desc = desc; }
+
         // Injectable local oscillator deviation in parts-per-million; the local clock
         // stays continuous across a change (accumulated drift is rebased, not dropped).
         void setClockDrift(double ppm);

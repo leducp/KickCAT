@@ -57,6 +57,32 @@ namespace
             out.push_back(std::move(mapping));
         }
     }
+
+    // SII general category physical port (ETG.2010): 0 = not used, 1 = MII, 3 = EBUS.
+    uint16_t siiPortCode(std::string const& physics, std::size_t port)
+    {
+        if (port >= physics.size())
+        {
+            return 0;
+        }
+
+        switch (physics[port])
+        {
+            case 'Y':
+            case 'H':
+            {
+                return 1;
+            }
+            case 'K':
+            {
+                return 3;
+            }
+            default:
+            {
+                return 0;
+            }
+        }
+    }
 }
 
 eeprom::SII buildSII(Device const& device)
@@ -133,6 +159,11 @@ eeprom::SII buildSII(Device const& device)
     sii.general.group_info_id     = sii.registerString(device.group_type);
     sii.general.group_info_id_dup = sii.general.group_info_id;
     sii.general.device_order_id   = sii.registerString(device.type);  // order code not surfaced; type stands in
+
+    sii.general.port_0 = siiPortCode(device.physics, 0);
+    sii.general.port_1 = siiPortCode(device.physics, 1);
+    sii.general.port_2 = siiPortCode(device.physics, 2);
+    sii.general.port_3 = siiPortCode(device.physics, 3);
 
     if (device.mailbox)
     {

@@ -26,7 +26,9 @@ EtherCAT Slave Controller and is driven by the real slave stack
 - 8 FMMUs (logical-to-physical process-data mapping).
 - AL state machine registers and event masks.
 - DL port descriptors, per-port link status, and error counters.
-- EEPROM loaded from a raw `.bin` or compiled from an ESI XML device.
+- EEPROM loaded from a raw `.bin` or compiled from an ESI XML device. The ESI
+  `Physics` attribute (`Y`/`H` = MII, `K` = EBUS) sets the SII port types and the
+  port descriptor register (0x0007).
 - A DC local clock with configurable drift (ppm), receive-time latching,
   system-time offset, and SYNC0.
 - PDI and process-data watchdogs.
