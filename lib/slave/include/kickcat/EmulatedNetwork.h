@@ -78,8 +78,10 @@ namespace kickcat
             uint8_t peer_port = 0;
             bool    to_master = false;     // master injection point on this port
             bool    up        = true;      // physical link present (false == broken wire or master cable)
+            bool    closed    = false;     // loop setting in force (ESC DL control 0x0101), sampled at rebuild
 
             bool linked() const { return (to_master or (peer_node != NO_NODE)) and up; }
+            bool open()   const { return linked() and not closed; }
         };
         struct Node
         {
@@ -112,9 +114,6 @@ namespace kickcat
         void rebuild();
         bool isValidInjection(size_t node, uint8_t port) const;
 
-        // A port exchanges frames when its loop setting (ESC DL control 0x0101) and its link let it.
-        bool portOpen(size_t node, uint8_t p) const;
-
         // Physical frame walk from a master injection point. The EtherCAT processing unit
         // sits between port 0 and the forwarding chain, so a node processes the frame each
         // time it proceeds from port 0: entry through port 0, return from the port-0 branch,
@@ -138,7 +137,6 @@ namespace kickcat
         uint8_t redundancy_port_ = 0;
 
         std::array<Route, 2> routes_;            // frame injected at the nominal, redundancy master port
-        std::vector<uint8_t> latching_hop_;      // per hop of the routed order, sized at rebuild
 
         // Per-(node, port) DC receive-time offset and per-node EPU offset, relative
         // to frame entry; combined with a per-latch time base when a frame latches.
@@ -146,7 +144,6 @@ namespace kickcat
         std::vector<std::array<bool, PORT_COUNT>> recv_reached_;
         std::vector<nanoseconds> epu_offset_;
 
-        std::vector<uint8_t> loop_;              // per node loop settings in force, sampled at rebuild
         nanoseconds loop_revert_at_{nanoseconds::max()};
         std::array<nanoseconds, 2> send_latency_{};
 
