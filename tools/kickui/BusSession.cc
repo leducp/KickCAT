@@ -1,5 +1,7 @@
 #include "BusSession.h"
+#include "TopologyView.h"
 
+#include <algorithm>
 #include <cerrno>
 #include <cmath>
 #include <system_error>
@@ -75,11 +77,12 @@ namespace kickcat::kickui
         {
             TopologyInfo info;
             auto& slaves = bus.slaves();
+            std::vector<char> answers(slaves.size(), true);
             if (refetch)
             {
-                for (auto& slave : slaves)
+                for (std::size_t i = 0; i < slaves.size(); ++i)
                 {
-                    bus.sendGetDLStatus(slave, [](DatagramState const&){});
+                    bus.sendGetDLStatus(slaves[i], [&answers, i](DatagramState const&){ answers[i] = false; });
                 }
                 bus.processAwaitingFrames();
             }
@@ -114,7 +117,8 @@ namespace kickcat::kickui
                 }
                 node.open_ports = slave.countOpenPorts();
 
-                for (int p = 0; p < 4; ++p)
+                node.answers = answers[i];
+                for (int p = 0; node.answers and (p < 4); ++p)
                 {
                     node.port_loop[p] = dl.loop(p);
                     node.port_com[p]  = dl.communication(p);
@@ -122,6 +126,7 @@ namespace kickcat::kickui
 
                 info.nodes.push_back(std::move(node));
             }
+            info.routing = computePortRouting(info);
             return info;
         }
     }
@@ -2025,6 +2030,18 @@ namespace kickcat::kickui
         }
         TopologyInfo info = computeTopology(*bus_, true);  // re-read DL status from the wire
         LockGuard lock(topo_mtx_);
+        bool const silent = std::any_of(info.nodes.begin(), info.nodes.end(), [](TopologyNode const& node) { return not node.answers; });
+        if (silent and (topology_.nodes.size() == info.nodes.size()))
+        {
+            // The wiring cannot be derived without the silent slaves: keep the one last seen.
+            for (std::size_t i = 0; i < info.nodes.size(); ++i)
+            {
+                info.nodes[i].parent_address = topology_.nodes[i].parent_address;
+            }
+            info.routing = topology_.routing;
+            info.valid   = topology_.valid;
+            info.error   = topology_.error;
+        }
         topology_ = std::move(info);
     }
 
