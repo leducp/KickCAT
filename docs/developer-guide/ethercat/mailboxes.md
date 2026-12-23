@@ -169,5 +169,5 @@ code.
   [Mailboxes in KickCAT](../architecture/mailboxes.md).
 - Where the object dictionary of a device comes from:
   [Describing a device](device-descriptions.md).
-- The same topic on the [poster][etg-poster]: *CoE*. For full details:
-  [ETG.1000][etg1000].6.
+- The poster panel and the specifications for this topic:
+  [Where to look it up](../../reference/glossary.md#where-to-look-it-up).

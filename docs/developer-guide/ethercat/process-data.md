@@ -136,5 +136,5 @@ in the master's code.
   mappings: [Mailboxes: CoE and FoE](mailboxes.md).
 - How the master builds the process image and runs the cycle:
   [The master](../architecture/master.md).
-- The same topic on the [poster][etg-poster]: *Process data* and *Terminology*. For full
-  details: [ETG.1000][etg1000].6.
+- The poster panel and the specifications for this topic:
+  [Where to look it up](../../reference/glossary.md#where-to-look-it-up).

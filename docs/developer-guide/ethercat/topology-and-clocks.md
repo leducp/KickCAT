@@ -142,5 +142,5 @@ models ports, network layouts, broken cables, and DC. See [Simulation internals]
   [Distributed clocks](../architecture/distributed-clocks.md).
 - How the emulator wires a network of software slaves:
   [Simulation internals](../architecture/emulation.md).
-- The same topic on the [poster][etg-poster]: *Frame processing and examples* and *DC unit
-  and synchronization*. For full details: [ETG.1000][etg1000].4.
+- The poster panel and the specifications for this topic:
+  [Where to look it up](../../reference/glossary.md#where-to-look-it-up).

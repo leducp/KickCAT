@@ -14,6 +14,7 @@ nav = [
   { "Home" = "index.md" },
   { "Get started" = [
     { "Installation" = "get-started/installation.md" },
+    { "EtherCAT in ten minutes" = "get-started/ethercat-in-ten-minutes.md" },
     { "Your first bus" = "get-started/first-bus.md" },
     { "The ecosystem" = "get-started/ecosystem.md" },
   ] },

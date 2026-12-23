@@ -116,6 +116,5 @@ emulated slave. Its ENI parser loads a network configuration into a structure. S
   [From XML to bytes](../architecture/device-descriptions.md).
 - The tools that program an EEPROM and generate an object dictionary:
   [Tools](../../user-guide/tools.md).
-- The same topic on the [poster][etg-poster]: *SubDevice structure and ESC*. For full
-  details: [ETG.2000][etg2000] (ESI), [ETG.2010][etg2010] (SII) and [ETG.2100][etg2100]
-  (ENI).
+- The poster panel and the specifications for this topic:
+  [Where to look it up](../../reference/glossary.md#where-to-look-it-up).

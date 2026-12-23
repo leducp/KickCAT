@@ -109,5 +109,5 @@ microcontroller connected to an ESC. See [Overview and principles](../architectu
 
 - What is inside the frame, and how a slave finds its part: [Frames and datagrams](frames-and-datagrams.md).
 - What the ESC does with the frame: [Inside a slave](inside-a-slave.md).
-- The same topic on the [poster][etg-poster]: *Frame processing and examples*. For full
-  details: [ETG.1000][etg1000].1.
+- The poster panel and the specifications for this topic:
+  [Where to look it up](../../reference/glossary.md#where-to-look-it-up).

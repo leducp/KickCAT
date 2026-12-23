@@ -45,12 +45,14 @@
 
 | Topic | Poster panel | Specification |
 |---|---|---|
+| Overview of the protocol | Frame processing and examples | [ETG.1000][etg1000].1 |
 | Frames, datagrams, commands, working counter | Frame processing and examples | [ETG.1000][etg1000].4 |
+| Ports, frame path, topology | Frame processing and examples | [ETG.1000][etg1000].4 |
 | State machine, AL status codes | ESM | [ETG.1000][etg1000].6 |
 | SyncManagers, FMMUs | SM and FMMU | [ETG.1000][etg1000].4 |
 | Process data, PDO mapping and assignment | Process data, Terminology | [ETG.1000][etg1000].5, [ETG.1000][etg1000].6 |
 | CoE, object dictionary, SDO | CoE | [ETG.1000][etg1000].5, [ETG.1000][etg1000].6, [ETG.1020][etg1020] |
-| ESC internals, SII layout | SubDevice structure and ESC | [ETG.1000][etg1000].4, [ETG.2010][etg2010] |
+| ESC internals, SII layout | SubDevice structure and ESC | [ETG.1000][etg1000].4, [ETG.2010][etg2010], [ESC datasheets][esc-datasheets] |
 | Distributed clocks | DC unit and synchronization | [ETG.1000][etg1000].4, [ETG.1020][etg1020] |
 | CiA 402 drives | CoE | [ETG.6010][etg6010] |
 | ESI files | | [ETG.2000][etg2000] |
