@@ -89,12 +89,12 @@ namespace kickcat
             std::array<Port, PORT_COUNT> ports{};
         };
 
-        // One EPU passage of the frame walk. A passage at a closed port 0 is where real
+        // One EPU passage of the frame walk. A passage at a port 0 closed by a link loss is where real
         // ESCs handle the circulating flag: set it, or destroy an already-flagged frame.
         struct Hop
         {
             size_t node;
-            bool   port0_closed;
+            bool   port0_lost;
         };
 
         // Where the frame injected at a master port leaves the network.
