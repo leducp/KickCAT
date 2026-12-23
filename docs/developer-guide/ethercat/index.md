@@ -46,5 +46,5 @@ the [specifications](../../reference/glossary.md#where-to-look-it-up).
 
 ## Already know EtherCAT?
 
-Skip to [Overview and principles](../architecture/principles.md), or write a first program
+Skip to [The big picture](../architecture/big-picture.md), or write a first program
 with [Your first bus](../../get-started/first-bus.md).
