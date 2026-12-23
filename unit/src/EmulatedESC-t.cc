@@ -915,3 +915,130 @@ TEST(EmulatedESC, ecat_access_to_dc_registers_without_dc_does_not_count)
     esc.processDatagram(&header, &data, &wkc);
     EXPECT_EQ(1, wkc);
 }
+
+namespace
+{
+    void writeResetEcat(EmulatedESC& esc, uint8_t value)
+    {
+        uint16_t wkc = 0;
+        DatagramHeader header{Command::BWR, 0, createAddress(0, reg::ESC_RESET_ECAT), sizeof(value), 0, 0, 0, 0};
+        esc.processDatagram(&header, &value, &wkc);
+        ASSERT_EQ(wkc, 1);
+    }
+
+    uint8_t resetEcatProgress(EmulatedESC& esc)
+    {
+        uint8_t progress = 0xFF;
+        esc.read(reg::ESC_RESET_ECAT, &progress, sizeof(progress));
+        return progress;
+    }
+}
+
+TEST(EmulatedESC, ecat_reset_sequence_requests_reset)
+{
+    EmulatedESC esc;
+
+    writeResetEcat(esc, 'R');
+    ASSERT_EQ(resetEcatProgress(esc), 1);
+    writeResetEcat(esc, 'E');
+    ASSERT_EQ(resetEcatProgress(esc), 2);
+    ASSERT_FALSE(esc.resetRequested());
+
+    writeResetEcat(esc, 'S');
+    ASSERT_EQ(resetEcatProgress(esc), 0);
+    ASSERT_TRUE(esc.resetRequested());
+
+    esc.clearResetRequest();
+    ASSERT_FALSE(esc.resetRequested());
+}
+
+TEST(EmulatedESC, ecat_reset_sequence_restarts_on_unexpected_byte)
+{
+    EmulatedESC esc;
+
+    writeResetEcat(esc, 'R');
+    writeResetEcat(esc, 'S');   // 'E' expected: the sequence restarts
+    ASSERT_EQ(resetEcatProgress(esc), 0);
+    writeResetEcat(esc, 'E');
+    writeResetEcat(esc, 'S');
+    ASSERT_FALSE(esc.resetRequested());
+
+    // The sequence is an ECAT feature: PDI writes do not count.
+    for (uint8_t c : {'R', 'E', 'S'})
+    {
+        esc.write(reg::ESC_RESET_ECAT, &c, sizeof(c));
+    }
+    ASSERT_FALSE(esc.resetRequested());
+}
+
+TEST(EmulatedESC, power_on_reset_restores_registers)
+{
+    constexpr uint16_t USER_RAM = 0x0F80;
+
+    EmulatedESC esc;
+    std::vector<uint16_t> image(8, 0);
+    image[4] = 0xBEEF;                  // station alias word in the EEPROM
+    esc.loadEeprom(image);
+
+    // Host customization of the ESC information registers, and its user RAM content.
+    uint8_t const port_desc = 0x0F;
+    esc.write(reg::PORT_DESC, &port_desc, sizeof(port_desc));
+    uint8_t const user = 0xA5;
+    esc.write(USER_RAM, &user, sizeof(user));
+    uint16_t const dl_status = 0x0230;  // owned by the network model
+    esc.write(reg::ESC_DL_STATUS, &dl_status, sizeof(dl_status));
+
+    // State set up by a master.
+    uint16_t const station = 0x1001;
+    esc.write(reg::STATION_ADDR, &station, sizeof(station));
+    uint16_t const alias = 0x1234;
+    esc.write(reg::STATION_ALIAS, &alias, sizeof(alias));
+    uint32_t const dl_control = 0x01000000;
+    esc.write(reg::ESC_DL_CONTROL, &dl_control, sizeof(dl_control));
+    uint8_t const op = State::OPERATIONAL;
+    esc.write(reg::AL_CONTROL, &op, sizeof(op));
+    esc.write(reg::AL_STATUS, &op, sizeof(op));
+    SyncManager::Register sm{};
+    sm.start_address = 0x1000;
+    sm.length        = 4;
+    sm.control       = 0x64;
+    sm.activate      = 1;
+    esc.write(reg::SYNC_MANAGER, &sm, sizeof(sm));
+
+    writeResetEcat(esc, 'R');
+    writeResetEcat(esc, 'E');
+    writeResetEcat(esc, 'S');
+    ASSERT_TRUE(esc.resetRequested());
+
+    esc.powerOnReset();
+    ASSERT_FALSE(esc.resetRequested());
+
+    uint16_t station_read = 0xFFFF;
+    esc.read(reg::STATION_ADDR, &station_read, sizeof(station_read));
+    ASSERT_EQ(station_read, 0);
+    uint16_t alias_read = 0;
+    esc.read(reg::STATION_ALIAS, &alias_read, sizeof(alias_read));
+    ASSERT_EQ(alias_read, 0xBEEF);      // reloaded from the EEPROM
+    uint32_t dl_control_read = 0;
+    esc.read(reg::ESC_DL_CONTROL, &dl_control_read, sizeof(dl_control_read));
+    ASSERT_EQ(dl_control_read, 0x00070001u);
+    uint8_t al_read = 0;
+    esc.read(reg::AL_CONTROL, &al_read, sizeof(al_read));
+    ASSERT_EQ(al_read, State::INIT);
+    esc.read(reg::AL_STATUS, &al_read, sizeof(al_read));
+    ASSERT_EQ(al_read, State::INIT);
+    SyncManager::Register sm_read{};
+    esc.read(reg::SYNC_MANAGER, &sm_read, sizeof(sm_read));
+    ASSERT_EQ(sm_read.start_address, 0);
+    ASSERT_EQ(sm_read.activate, 0);
+
+    uint8_t port_desc_read = 0;
+    esc.read(reg::PORT_DESC, &port_desc_read, sizeof(port_desc_read));
+    ASSERT_EQ(port_desc_read, port_desc);
+    uint8_t user_read = 0;
+    esc.read(USER_RAM, &user_read, sizeof(user_read));
+    ASSERT_EQ(user_read, user);
+    uint16_t dl_status_read = 0;
+    esc.read(reg::ESC_DL_STATUS, &dl_status_read, sizeof(dl_status_read));
+    ASSERT_EQ(dl_status_read, dl_status);
+}

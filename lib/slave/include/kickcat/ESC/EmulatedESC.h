@@ -36,6 +36,17 @@ namespace kickcat
         int32_t read (uint16_t address, void* data,       uint16_t size) override;
         int32_t write(uint16_t address, void const* data, uint16_t size) override;
 
+        // ECAT reset (0x0040): true once the master wrote the 'R', 'E', 'S' sequence. The ESC
+        // does not reset itself: the host owns the slave stack bound to it, so it performs
+        // the reset (powerOnReset() plus a stack restart) and then clears the request.
+        bool resetRequested() const                   { return reset_requested_; }
+        void clearResetRequest()                      { reset_requested_ = false; }
+
+        // Registers back to their power-on values, then the EEPROM is reloaded. Kept: the
+        // ESC information registers (0x0000-0x000F, possibly customized by the host), the
+        // DL status (owned by the network model) and the user RAM (host content).
+        void powerOnReset();
+
         // Per-ESC store-and-forward processing delay. The network routing engine
         // accumulates it along the physical path to produce DC port receive-times.
         nanoseconds forwardingDelay() const           { return forwarding_delay_; }
@@ -187,6 +198,12 @@ namespace kickcat
 
         Memory memory_;
         std::vector<uint16_t> eeprom_;      // EEPPROM addressing is word/16 bits
+
+        uint8_t reset_step_{0};             // 0x0040 sequence progress: 1 after 'R', 2 after 'E'
+        bool reset_requested_{false};
+
+        void initRegisters();
+        void resetSequenceWrite(uint16_t offset, void const* data, uint16_t size);
 
         struct SM
         {

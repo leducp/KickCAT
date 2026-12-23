@@ -59,6 +59,7 @@ The emulator models the following parts of the controller.
 - a distributed clock with configurable drift and jitter, receive times, and SYNC0
   pulses
 - the PDI and process data watchdogs
+- the ECAT reset sequence (0x0040), which the host completes with `powerOnReset()`
 
 It does not emulate interrupts. The slave stack polls the ESC, so it does not
 need them.
