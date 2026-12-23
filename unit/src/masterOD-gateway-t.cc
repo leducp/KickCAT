@@ -392,6 +392,66 @@ TEST_F(MasterGatewayTest, a_fragmented_reply_does_not_answer_the_next_request)
 }
 
 
+static void checkObjectList(CoE::Dictionary const& dict, mailbox::request::GatewayMessage const& message, uint16_t address)
+{
+    std::vector<uint16_t> objects;
+    uint8_t const* const end = message.data() + message.size();
+    for (uint8_t const* reply = message.data(); reply < end;)
+    {
+        auto const* header = reinterpret_cast<mailbox::Header const*>(reply);
+        EXPECT_EQ(address, header->address);
+        reply += sizeof(mailbox::Header) + header->len;
+        auto const* index = pointData<uint16_t>(pointData<CoE::ServiceDataInfo>(pointData<CoE::Header>(header)));
+        if (objects.empty())
+        {
+            index += 1; // the list type comes before the first object
+        }
+        objects.insert(objects.end(), index, reinterpret_cast<uint16_t const*>(reply));
+    }
+
+    std::vector<uint16_t> expected;
+    for (auto const& object : dict)
+    {
+        expected.push_back(object.index);
+    }
+    EXPECT_EQ(expected, objects);
+}
+
+
+TEST_F(MasterGatewayTest, a_fragmented_list_of_the_master_is_complete)
+{
+    dict_ = createCrowdedDictionary();
+    auto const list = createInformationRequest(CoE::SDO::information::GET_OD_LIST_REQ, {0x01, 0x00});
+    auto gw_msg = bus.addGatewayMessage(list.data(), static_cast<int32_t>(list.size()), 1);
+    ASSERT_NE(nullptr, gw_msg);
+    checkObjectList(dict_, *gw_msg, 0);
+}
+
+
+TEST_F(MasterGatewayTest, a_fragmented_list_of_a_slave_is_complete)
+{
+    dict_ = createCrowdedDictionary();
+    mailbox::response::Mailbox& slave = mbx;
+    mailbox::request::Mailbox master;
+    master.recv_size = MBX_SIZE;
+    master.send_size = MBX_SIZE;
+
+    auto list = createInformationRequest(CoE::SDO::information::GET_OD_LIST_REQ, {0x01, 0x00});
+    reinterpret_cast<mailbox::Header*>(list.data())->address = 1003;
+    auto gw_msg = master.createGatewayMessage(list.data(), static_cast<int32_t>(list.size()), 1, 1s);
+    auto request = master.send();
+    slave.handleMessage({request->data(), request->data() + request->size()});
+    slave.process();
+    for (auto reply = slave.popReply(); not reply.empty(); reply = slave.popReply())
+    {
+        EXPECT_EQ(mailbox::request::MessageStatus::RUNNING, gw_msg->status());
+        EXPECT_TRUE(master.receive(reply.data()));
+    }
+    EXPECT_EQ(mailbox::request::MessageStatus::SUCCESS, gw_msg->status());
+    checkObjectList(dict_, *gw_msg, 1003);
+}
+
+
 TEST_F(MasterGatewayTest, a_reply_fits_in_a_gateway_frame)
 {
     dict_ = createCrowdedDictionary();

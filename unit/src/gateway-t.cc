@@ -203,17 +203,21 @@ TEST_F(GatewayTest, reply_bounded_to_gateway_mtu)
         return std::make_tuple<int32_t, uint16_t>(sizeof(req), uint16_t{GEN_GATEWAY_INDEX});
     });
 
-    // Pre-completed reply bigger than the gateway frame: the copy shall be bounded.
+    // Pre-completed reply bigger than the gateway frame: the copy shall be bounded. An empty one follows it.
     EXPECT_CALL(mockAddMessage_, Call(_, 16, GEN_GATEWAY_INDEX))
     .WillOnce([&](uint8_t const*, int32_t, uint16_t gateway_index)
     {
         std::vector<uint8_t> reply(ETH_MTU_SIZE * 2, 0);
+        pointData<mailbox::Header>(reply.data())->len = static_cast<uint16_t>(reply.size() - sizeof(mailbox::Header));
+        reply.resize(reply.size() + sizeof(mailbox::Header), 0);
         return std::make_shared<GatewayMessage>(std::move(reply), gateway_index);
     });
     gateway.fetchRequest();
 
+    testing::InSequence in_order;
     EXPECT_CALL(*socket_, sendTo(_, ETH_MTU_SIZE, GEN_GATEWAY_INDEX))
     .WillOnce(Return(ETH_MTU_SIZE));
+    EXPECT_CALL(*socket_, sendTo(_, sizeof(EthercatHeader) + sizeof(mailbox::Header), GEN_GATEWAY_INDEX));
     gateway.processPendingRequests();
     ASSERT_EQ(0u, gateway.pendingRequests());
 }
