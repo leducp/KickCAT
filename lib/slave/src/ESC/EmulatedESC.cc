@@ -163,6 +163,13 @@ namespace kickcat
             //  - speed counter diff (0x932) and its filter (0x935) are not modeled
             int64_t dt = (localSystemTime().count() - delay) - static_cast<int64_t>(received);
 
+            // A 32-bit write (lower half only) is compared on the lower 32 bits: the upper
+            // half of the register is a stale copy and must not pull the local time.
+            if ((offset + size) <= (reg::DC_SYSTEM_TIME + 4))
+            {
+                dt = static_cast<int32_t>(static_cast<uint32_t>(dt));
+            }
+
             uint16_t speed_counter_start;
             std::memcpy(&speed_counter_start, memory_.DC + (reg::DC_SPEED_CNT_START - reg::DC_RECEIVED_TIME), sizeof(speed_counter_start));
             int64_t bound = speed_counter_start & 0x7FFF;
