@@ -269,6 +269,9 @@ namespace kickcat
         constexpr uint16_t ESC_WRITE_EN  = 0x0030;
         constexpr uint16_t ESC_WRITE_PRO = 0x0031;
 
+        constexpr uint16_t ESC_RESET_ECAT = 0x0040;
+        constexpr uint16_t ESC_RESET_PDI  = 0x0041;
+
         constexpr uint16_t ESC_DL_CONTROL = 0x100;
         constexpr uint16_t ESC_DL_FWRD    = 0x100;
         constexpr uint16_t ESC_DL_PORT    = 0x101;

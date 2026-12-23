@@ -12,6 +12,11 @@ namespace kickcat
     EmulatedESC::EmulatedESC()
         : memory_{}
     {
+        initRegisters();
+    }
+
+    void EmulatedESC::initRegisters()
+    {
         // Configure ESC constants
         memory_.type            = 0x04;     // IP Core
         memory_.revision        = 3;        // IP Core major version
@@ -28,6 +33,9 @@ namespace kickcat
         // Default value is 'INIT State'
         memory_.al_status = State::INIT;
 
+        // DL control reset value: forwarding rule set (source MAC changed), RX FIFO size 7.
+        memory_.dl_control = 0x00070001;
+
         // eeprom never busy because the data are processed in sync with the request.
         memory_.eeprom_control &= ~0x8000;
 
@@ -42,6 +50,62 @@ namespace kickcat
 
         // Set default values in registers (TODO: a lot of them are left uninitialized)
         std::memset(memory_.sync_manager, 0, sizeof(memory_.sync_manager));
+    }
+
+    void EmulatedESC::powerOnReset()
+    {
+        uint8_t information[0x10];
+        std::memcpy(information, &memory_, sizeof(information));
+        uint16_t const dl_status = memory_.dl_status;
+        uint8_t user_ram[sizeof(memory_.user_ram)];
+        std::memcpy(user_ram, memory_.user_ram, sizeof(user_ram));
+
+        std::memset(&memory_, 0, sizeof(memory_));
+        initRegisters();
+
+        std::memcpy(&memory_, information, sizeof(information));
+        memory_.dl_status = dl_status;
+        std::memcpy(memory_.user_ram, user_ram, sizeof(user_ram));
+
+        syncs_.clear();
+        fmmus_.clear();
+        has_output_fmmu_  = false;
+        dc_correction_    = 0ns;
+        dc_diff_filtered_ = 0;
+        reset_step_       = 0;
+        reset_requested_  = false;
+        lastLogicalWrite_ = now();
+        loadEeprom();
+    }
+
+    void EmulatedESC::resetSequenceWrite(uint16_t offset, void const* data, uint16_t size)
+    {
+        if ((offset > reg::ESC_RESET_ECAT) or ((offset + size) <= reg::ESC_RESET_ECAT))
+        {
+            return;
+        }
+
+        // Datasheet sec2 2.6: 'R' (0x52), 'E' (0x45), 'S' (0x53) written in three consecutive
+        // frames; any other value restarts the sequence. Reading 0x0040 returns the progress.
+        uint8_t const c = static_cast<uint8_t const*>(data)[reg::ESC_RESET_ECAT - offset];
+        if (c == 'R')
+        {
+            reset_step_ = 1;
+        }
+        else if ((c == 'E') and (reset_step_ == 1))
+        {
+            reset_step_ = 2;
+        }
+        else if ((c == 'S') and (reset_step_ == 2))
+        {
+            reset_step_ = 0;
+            reset_requested_ = true;
+        }
+        else
+        {
+            reset_step_ = 0;
+        }
+        memory_.reset_ecat = reset_step_;
     }
 
     EmulatedESC::EmulatedESC(std::string const& path)
@@ -802,6 +866,7 @@ namespace kickcat
         {
             *wkc += 1;
             dcTimeLoopWrite(offset, header->len);
+            resetSequenceWrite(offset, data, header->len);
         }
     }
 
@@ -847,6 +912,7 @@ namespace kickcat
         {
             *wkc += 2;
             dcTimeLoopWrite(offset, header->len);
+            resetSequenceWrite(offset, swap, header->len);
         }
     }
 
@@ -868,6 +934,7 @@ namespace kickcat
         {
             *wkc += 2;
             dcTimeLoopWrite(offset, header->len);
+            resetSequenceWrite(offset, swap, header->len);
         }
     }
 

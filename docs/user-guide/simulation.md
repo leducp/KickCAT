@@ -30,6 +30,8 @@ EtherCAT Slave Controller and is driven by the real slave stack
 - A DC local clock with configurable drift (ppm), receive-time latching,
   system-time offset, and SYNC0.
 - PDI and process-data watchdogs.
+- ECAT reset sequence (0x0040): reported to the host through `resetRequested()`;
+  the host calls `powerOnReset()` and restarts the slave stack.
 - Per-port loopback behaviour (open/closed ports, circulating frames).
 
 A slave image is built either from a pre-made EEPROM `.bin` or, preferably,
