@@ -715,6 +715,20 @@ TEST(EmulatedNetwork, closed_head_port_feeds_the_whole_ring_from_the_redundancy_
     frame.finalize();
     EXPECT_FALSE(net.route(frame, false));
     EXPECT_EQ((std::vector<size_t>{0, 1, 2}), discoverOrder(net, slaves, true, 3));
+
+    // Port 0 closed by its loop setting takes no part in the circulating frame prevention (datasheet sec1 3.5).
+    for (uint8_t circulating : {0, 1})
+    {
+        Frame tail;
+        tail.addDatagram(0, Command::BRD, createAddress(0, reg::TYPE), &value, sizeof(value));
+        tail.finalize();
+        tail.resetContext();
+        auto [header, data, wkc] = tail.peekDatagram();
+        header->circulating = circulating & 1;
+        EXPECT_TRUE(net.route(tail, true));
+        EXPECT_EQ(circulating, header->circulating);
+        EXPECT_EQ(3, *wkc);
+    }
 }
 
 TEST(EmulatedNetwork, frame_into_a_closed_slave_port_is_lost)

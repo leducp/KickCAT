@@ -213,7 +213,7 @@ namespace kickcat
             {
                 if (p == 0)
                 {
-                    order.push_back({node, true}); // closed port 0 loops back through the EPU
+                    order.push_back({node, not port.closed}); // closed port 0 loops back through the EPU
                 }
                 continue;
             }
@@ -440,7 +440,7 @@ namespace kickcat
 
             for (auto const& hop : route_taken.order)
             {
-                if (hop.port0_closed)
+                if (hop.port0_lost)
                 {
                     if (header->circulating)
                     {
