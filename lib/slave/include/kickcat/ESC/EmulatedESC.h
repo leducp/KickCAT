@@ -64,6 +64,16 @@ namespace kickcat
         // Models sampling/readout jitter distinct from the steady drift above; 0 disables.
         void setClockJitter(nanoseconds amplitude) { clock_jitter_ = amplitude; }
 
+        // DC always locked: each system time write (0x910) snaps the local copy onto the
+        // received time and 0x92C reports 0, instead of running the time control loop.
+        // For hosts whose frame latency jitter keeps the emulated loop away from the
+        // sub-microsecond lock some masters wait for. Default: off.
+        void setDcAlwaysLocked(bool enable) { dc_always_locked_ = enable; }
+
+        // Program the station alias as a configuration tool would: SII word 4, the info
+        // area CRC (word 7) and register 0x0012.
+        void setStationAlias(uint16_t alias);
+
         // Local free-running clock for a given reference instant: reference time plus
         // the accumulated injected drift. No system time offset nor time-loop trim:
         // receive times latch local time, not system time (datasheet sec1 9.1.3).
@@ -311,6 +321,7 @@ namespace kickcat
         nanoseconds dc_correction_{0ns};
         nanoseconds processing_time_{nanoseconds::max()};
         int64_t     dc_diff_filtered_{0};   // 0x92C mean-value filter state
+        bool        dc_always_locked_{false};
 
         // Injected read-time jitter (setClockJitter) and its xorshift64 state. Mutable:
         // the RNG advances on every 0x910 read, which happens from a const-ish read path.

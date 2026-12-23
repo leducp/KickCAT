@@ -1,8 +1,11 @@
 #include <gtest/gtest.h>
 #include <nlohmann/json.hpp>
 
+#include <memory>
 #include <string>
 #include <vector>
+
+#include "mocks/Time.h"
 
 #include "kickcat/Bus.h"
 #include "kickcat/ESC/EmulatedESC.h"
@@ -133,4 +136,89 @@ TEST(SimulatedSlave, reset_restores_the_startup_state)
     Bus next(link);
     goToSafeOp(next);
     EXPECT_EQ(State::SAFE_OP, sim.slave->state());
+}
+
+namespace
+{
+    // A slave built from kickcat_esi_test_basic.xml plus extra config keys, read by a real master.
+    class SimulatedSlaveOptionsTest : public testing::Test
+    {
+    protected:
+        static constexpr char const* CONFIG = "sim_options_test.json";
+
+        void TearDown() override
+        {
+            resetMockClock();
+            bus_.reset();
+            link_.reset();
+            loopback_.reset();
+            sim_.reset();
+            EXPECT_TRUE(filesystem::removeFile(CONFIG));
+        }
+
+        void start(std::string const& extra_params)
+        {
+            resetMockClock();
+            ASSERT_TRUE(filesystem::writeFile(CONFIG, "{\"esi\": \"kickcat_esi_test_basic.xml\"" + extra_params + "}"));
+
+            sim_ = std::make_unique<SimulatedSlave>(buildSlave(CONFIG));
+            sim_->slave->start();
+
+            loopback_ = std::make_shared<LoopbackSocket>(std::vector<EmulatedESC*>{sim_->esc.get()},
+                                                         [this]() { sim_->slave->routine(); });
+            link_ = std::make_shared<Link>(loopback_, std::make_shared<SocketNull>(), [](){});
+            bus_  = std::make_unique<Bus>(link_);
+            bus_->init(100ms);
+            ASSERT_EQ(1u, bus_->slaves().size());
+        }
+
+        // System time difference (0x92C) once the master distributes a time one second ahead.
+        uint32_t diffAfterTimeOneSecondAhead()
+        {
+            uint64_t received = static_cast<uint64_t>(sim_->esc->localSystemTime().count()) + 1'000'000'000ull;
+            DatagramHeader header{Command::BWR, 0, createAddress(0, reg::DC_SYSTEM_TIME), sizeof(received), 0, 0, 0, 0};
+            uint16_t wkc = 0;
+            sim_->esc->processDatagram(&header, &received, &wkc);
+
+            uint32_t raw = 0;
+            sim_->esc->read(reg::DC_SYSTEM_TIME_DIFF, &raw, sizeof(raw));
+            return raw;
+        }
+
+        uint16_t aliasRegister()
+        {
+            uint16_t alias = 0;
+            sim_->esc->read(reg::STATION_ALIAS, &alias, sizeof(alias));
+            return alias;
+        }
+
+        std::unique_ptr<SimulatedSlave> sim_;
+        std::shared_ptr<LoopbackSocket> loopback_;
+        std::shared_ptr<Link> link_;
+        std::unique_ptr<Bus> bus_;
+    };
+}
+
+TEST_F(SimulatedSlaveOptionsTest, defaults)
+{
+    start("");
+
+    auto const& sii = bus_->slaves().at(0).sii;
+    EXPECT_EQ(0u, sii.info.station_alias);
+    EXPECT_EQ(0u, aliasRegister());
+    EXPECT_EQ("KickCAT ESI Test Basic", sii.getString(1));
+    EXPECT_NE(0u, diffAfterTimeOneSecondAhead() & 0x7FFFFFFF);
+}
+
+TEST_F(SimulatedSlaveOptionsTest, real_master_options)
+{
+    start(", \"station_alias\": 4660, \"sii_order_code_first\": true, \"dc_always_locked\": true");
+
+    auto const& sii = bus_->slaves().at(0).sii;
+    EXPECT_EQ(0x1234u, sii.info.station_alias);
+    EXPECT_EQ(eeprom::computeInfoCRC(sii.info), sii.info.crc);
+    EXPECT_EQ(0x1234u, aliasRegister());
+    EXPECT_EQ("kickcat_esi_test_basic", sii.getString(1));
+    EXPECT_EQ("KickCAT ESI Test Basic", sii.getString(sii.general.device_name_id));
+    EXPECT_EQ(0u, diffAfterTimeOneSecondAhead());
 }

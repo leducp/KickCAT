@@ -1,8 +1,12 @@
 #include <gtest/gtest.h>
 
+#include <cstdlib>
+#include <cstring>
+
 #include "kickcat/ESC/EmulatedESC.h"
 #include "kickcat/Error.h"
 #include "kickcat/LoopbackSocket.h"
+#include "kickcat/SIIParser.h"
 
 using namespace kickcat;
 
@@ -594,6 +598,26 @@ TEST(EmulatedESC, ecat_32bit_system_time_write_compares_lower_half)
     ASSERT_LT(raw & 0x7FFFFFFF, 100'000'000u);
 }
 
+TEST(EmulatedESC, ecat_dc_always_locked_snaps_onto_received_time)
+{
+    EmulatedESC esc;
+    esc.setDcAlwaysLocked(true);
+
+    // Master time one second ahead: the time control loop alone would only slew a few us.
+    uint64_t received = static_cast<uint64_t>(esc.localSystemTime().count()) + 1'000'000'000ull;
+    uint16_t wkc = 0;
+    DatagramHeader header{Command::BWR, 0, createAddress(0, reg::DC_SYSTEM_TIME), sizeof(received), 0, 0, 0, 0};
+    esc.processDatagram(&header, &received, &wkc);
+    ASSERT_EQ(wkc, 1);
+
+    uint32_t raw = 0xFFFFFFFF;
+    esc.read(reg::DC_SYSTEM_TIME_DIFF, &raw, sizeof(raw));
+    ASSERT_EQ(raw, 0u);
+
+    int64_t const gap = esc.localSystemTime().count() - static_cast<int64_t>(received);
+    ASSERT_LT(std::abs(gap), 100'000'000);
+}
+
 TEST(EmulatedESC, ecat_eeprom_reload_reapplies_config)
 {
     EmulatedESC esc;
@@ -736,6 +760,49 @@ TEST(EmulatedESC, ecat_eeprom_master_write_sequence)
     esc.processDatagram(&header, &control, &wkc);
     ASSERT_NE(control & eeprom::Control::ERROR_WR_EN, 0);
     ASSERT_EQ(masterReadEepromWords(esc, station, 2), 0x11031102u); // image words 2 and 3 untouched
+}
+
+TEST(EmulatedESC, set_station_alias_programs_eeprom_and_register)
+{
+    EmulatedESC esc;
+    std::vector<uint16_t> image(16, 0);
+    image[0] = 0x0C08;
+    image[2] = 0x1388;
+    esc.loadEeprom(image);
+
+    esc.setStationAlias(0x2345);
+
+    uint16_t alias = 0;
+    esc.read(reg::STATION_ALIAS, &alias, sizeof(alias));
+    ASSERT_EQ(alias, 0x2345);
+
+    uint16_t const station = 0x1001;
+    uint16_t wkc = 0;
+    DatagramHeader header{Command::APWR, 0, createAddress(0, reg::STATION_ADDR), sizeof(station), 0, 0, 0, 0};
+    uint16_t address_payload = station;
+    esc.processDatagram(&header, &address_payload, &wkc);
+    ASSERT_EQ(wkc, 1);
+
+    eeprom::InfoEntry info{};
+    uint32_t words[4];
+    for (uint16_t i = 0; i < 4; ++i)
+    {
+        words[i] = masterReadEepromWords(esc, station, static_cast<uint16_t>(i * 2));
+    }
+    std::memcpy(&info, words, sizeof(words));
+    ASSERT_EQ(info.station_alias, 0x2345);
+    ASSERT_EQ(info.pdi_control, 0x0C08);
+    ASSERT_EQ(info.crc, eeprom::computeInfoCRC(info));
+
+    // The alias lives in the EEPROM: a Reload restores it.
+    uint16_t junk = 0;
+    esc.write(reg::STATION_ALIAS, &junk, sizeof(junk));
+    uint16_t reload = eeprom::Control::RELOAD;
+    esc.write(reg::EEPROM_CONTROL, &reload, sizeof(reload));
+    DatagramHeader nop{Command::NOP, 0, 0, 0, 0, 0, 0, 0};
+    esc.processDatagram(&nop, nullptr, &wkc);
+    esc.read(reg::STATION_ALIAS, &alias, sizeof(alias));
+    ASSERT_EQ(alias, 0x2345);
 }
 
 TEST(LoopbackSocket, runs_frame_through_slave_and_ticks)

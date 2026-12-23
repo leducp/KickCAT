@@ -182,6 +182,23 @@ TEST(SIIBuilder, round_trips_through_serialize_and_parse)
     ASSERT_EQ(eeprom::computeInfoCRC(parsed.info), parsed.info.crc);
 }
 
+TEST(SIIBuilder, order_code_first_option_registers_the_type_as_string_one)
+{
+    ESI::Device dev = makeInputDevice();
+
+    eeprom::SII sii = ESI::buildSII(dev);
+    ASSERT_EQ(sii.general.device_name_id, 1u);
+    ASSERT_EQ(sii.getString(1), "Test input");
+    ASSERT_EQ(sii.getString(sii.general.device_order_id), "EL0001");
+
+    ESI::SIIOptions options;
+    options.order_code_first = true;
+    sii = ESI::buildSII(dev, options);
+    ASSERT_EQ(sii.general.device_order_id, 1u);
+    ASSERT_EQ(sii.getString(1), "EL0001");
+    ASSERT_EQ(sii.getString(sii.general.device_name_id), "Test input");
+}
+
 TEST(SIIBuilder, serialize_clamps_string_length_to_one_byte)
 {
     eeprom::SII sii;
