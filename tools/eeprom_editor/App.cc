@@ -18,6 +18,7 @@
 #include "kickcat/Link.h"
 #include "kickcat/helpers.h"
 
+#include "About.h"
 #include "App.h"
 #include "Editors.h"
 
@@ -213,6 +214,7 @@ namespace kickcat::eeprom_editor
 
     void App::renderMenuBar()
     {
+        bool about = false;
         if (ImGui::BeginMenuBar())
         {
             if (ImGui::BeginMenu("File"))
@@ -288,12 +290,24 @@ namespace kickcat::eeprom_editor
                 ImGui::EndMenu();
             }
 
+            if (ImGui::BeginMenu("Help"))
+            {
+                about = ImGui::MenuItem("About...");
+                ImGui::EndMenu();
+            }
+
             float title_width = ImGui::CalcTextSize("KickCAT EEPROM Editor").x;
             ImGui::SameLine(ImGui::GetWindowWidth() - title_width - 16.0f);
             ImGui::TextColored(COLOR_DIM, "KickCAT EEPROM Editor");
 
             ImGui::EndMenuBar();
         }
+
+        if (about)
+        {
+            ImGui::OpenPopup("About KickCAT EEPROM Editor");
+        }
+        gui::renderAbout("About KickCAT EEPROM Editor");
 
         // Keyboard shortcuts
         auto const& io = ImGui::GetIO();

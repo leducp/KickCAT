@@ -43,6 +43,7 @@ set(KICKCAT_LICENSES
     "KickCAT=${CMAKE_SOURCE_DIR}/LICENSE"
     "DejaVu fonts=${CMAKE_CURRENT_SOURCE_DIR}/assets/fonts/LICENSE"
     "Dear ImGui=${CMAKE_CURRENT_SOURCE_DIR}/licenses/imgui.txt"
+    "imgui_memory_editor=${CMAKE_CURRENT_SOURCE_DIR}/licenses/imgui_memory_editor.txt"
     "imgui_stdlib=${CMAKE_SOURCE_DIR}/vendor/imgui_stdlib/LICENSE.txt"
     "GLFW=${CMAKE_CURRENT_SOURCE_DIR}/licenses/glfw.txt"
     "portable-file-dialogs=${CMAKE_SOURCE_DIR}/vendor/portable-file-dialogs/COPYING"
