@@ -1,0 +1,5 @@
+foreach(step discover operational cyclic mailbox)
+    add_executable(tutorial_${step} ${step}.cc)
+    target_link_libraries(tutorial_${step} kickcat argparse::argparse)
+    set_kickcat_properties(tutorial_${step})
+endforeach()
