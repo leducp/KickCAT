@@ -5,8 +5,10 @@ on:
     branches: [master]
     tags:
       - "*"
+    paths-ignore: ['docs/**', 'zensical.toml']
   pull_request:
     branches: [master]
+    paths-ignore: ['docs/**', 'zensical.toml']
 
 env:
   BUILD_TYPE: Debug
