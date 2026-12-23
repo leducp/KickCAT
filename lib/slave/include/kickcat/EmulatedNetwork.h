@@ -148,7 +148,7 @@ namespace kickcat
         std::array<nanoseconds, 2> send_latency_{};
 
         bool custom_topology_ = false;   // true once connect() drops the default line
-        bool dirty_ = true;
+        bool routes_stale_ = true;      // wiring or loop settings changed: rebuild before the next frame
     };
 }
 

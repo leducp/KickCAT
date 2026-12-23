@@ -103,7 +103,7 @@ namespace kickcat
         injection_port_  = 0;
         redundancy_node_ = NO_NODE;
         custom_topology_ = false;
-        dirty_           = true;
+        routes_stale_    = true;
     }
 
     void EmulatedNetwork::connect(size_t node_a, uint8_t port_a, size_t node_b, uint8_t port_b)
@@ -119,21 +119,21 @@ namespace kickcat
         }
         nodes_[node_a].ports[port_a] = Port{node_b, port_b, false, true};
         nodes_[node_b].ports[port_b] = Port{node_a, port_a, false, true};
-        dirty_ = true;
+        routes_stale_ = true;
     }
 
     void EmulatedNetwork::setInjection(size_t node, uint8_t port)
     {
         injection_node_ = node;
         injection_port_ = port;
-        dirty_ = true;
+        routes_stale_ = true;
     }
 
     void EmulatedNetwork::setRedundancyInjection(size_t node, uint8_t port)
     {
         redundancy_node_ = node;
         redundancy_port_ = port;
-        dirty_ = true;
+        routes_stale_ = true;
     }
 
     void EmulatedNetwork::setLinkState(size_t node_a, size_t node_b, bool up)
@@ -386,7 +386,7 @@ namespace kickcat
         }
 
         computeDlStatus();
-        dirty_ = false;
+        routes_stale_ = false;
     }
 
     void EmulatedNetwork::writeReceiveTimes(size_t node, nanoseconds base)
@@ -411,11 +411,11 @@ namespace kickcat
 
     bool EmulatedNetwork::route(Frame& frame, bool redundancy)
     {
-        if ((loop_revert_at_ != nanoseconds::max()) and (since_ecat_epoch() >= loop_revert_at_))
-        {
-            dirty_ = true;
-        }
-        if (dirty_)
+        // One injection instant per frame: every ESC sees it at its own offset along the walk.
+        nanoseconds const base = since_ecat_epoch() + send_latency_[redundancy];
+
+        // A temporary loop setting reverts by itself, without a write to mark the routes stale.
+        if (routes_stale_ or (base >= loop_revert_at_))
         {
             rebuild();
         }
@@ -425,9 +425,6 @@ namespace kickcat
         frame.resetContext();
         bool destroyed = false;
         bool loop_written = false;
-
-        // One injection instant per frame: every ESC sees it at its own offset along the walk.
-        nanoseconds const base = since_ecat_epoch() + send_latency_[redundancy];
         while (true)
         {
             auto [header, data, wkc] = frame.peekDatagram();
@@ -474,7 +471,7 @@ namespace kickcat
         }
         if (loop_written)
         {
-            dirty_ = true; // loop changes apply once the current frame is through (datasheet sec2 2.4.1)
+            routes_stale_ = true; // loop changes apply once the current frame is through (datasheet sec2 2.4.1)
         }
         return not (destroyed or (route_taken.end == RouteEnd::LOST));
     }
