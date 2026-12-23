@@ -18,6 +18,7 @@
 
 #include "imgui.h"
 
+#include "About.h"
 #include "GuiApp.h"
 
 #include "BusProtocol.h"
@@ -967,8 +968,14 @@ namespace kickcat::kickui
             {
                 return;
             }
-            ImGui::TextUnformatted("KickUI");
+            bool const about = ImGui::MenuItem("KickUI");
+            ImGui::SetItemTooltip("About KickUI: licenses");
             ImGui::EndMenuBar();
+            if (about)
+            {
+                ImGui::OpenPopup("About KickUI");
+            }
+            gui::renderAbout("About KickUI");
         }
 
 #ifdef __linux__
