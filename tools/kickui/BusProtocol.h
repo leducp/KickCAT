@@ -127,6 +127,17 @@ namespace kickcat::kickui
         int         open_ports     = 0;
         bool        port_loop[4]   = {false, false, false, false};  // LOOP_portX (open / looped back)
         bool        port_com[4]    = {false, false, false, false};  // COM_portX  (communicating)
+        bool        answers        = true;   // false: silent at the last refresh, its ports are not known
+    };
+
+    // Upstream/parent-port inference from DL_STATUS, shared by the graph, the
+    // text export and the break list: the frame enters a slave on its lowest
+    // communicating port; the parent reaches each child through its remaining
+    // communicating ports in EtherCAT processing order (0 -> 3 -> 1 -> 2).
+    struct PortRouting
+    {
+        std::vector<int> upstream;      // entry port per node (-1 = no communicating port)
+        std::vector<int> parent_port;   // port on the parent feeding this node (-1 = root)
     };
 
     // The bus topology discovered from the master's point of view.
@@ -135,6 +146,7 @@ namespace kickcat::kickui
         std::vector<TopologyNode> nodes;   // in bus (discovery) order
         bool                      valid = false;
         std::string               error;  // set when the tree could not be derived
+        PortRouting               routing;
     };
 
     // ---- UI -> bus actor ----------------------------------------------------

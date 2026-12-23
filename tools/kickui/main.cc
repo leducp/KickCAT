@@ -1380,7 +1380,7 @@ namespace kickcat::kickui
                 return "S" + std::to_string(slaveLabel(end.slave)) + " port " + std::to_string(end.port);
             };
             std::vector<std::array<bool, 4>> shown(snap->slaves.size(), {false, false, false, false});
-            auto row = [&](std::string const& name, bool up, std::vector<End> const& ends)
+            auto row = [&](std::string const& name, LinkState state, std::vector<End> const& ends)
             {
                 uint64_t lost = 0;
                 uint64_t errors = 0;
@@ -1405,13 +1405,11 @@ namespace kickcat::kickui
                 ImGui::Selectable(name.c_str(), false, ImGuiSelectableFlags_SpanAllColumns);
                 ImGui::SetItemTooltip("%s", detail.c_str());
                 ImGui::TableNextColumn();
-                if (up)
+                switch (state)
                 {
-                    ImGui::TextColored(COLOR_GREEN, "up");
-                }
-                else
-                {
-                    ImGui::TextColored(COLOR_RED, "no link");
+                    case LinkState::up:      { ImGui::TextColored(COLOR_GREEN, "up");    break; }
+                    case LinkState::down:    { ImGui::TextColored(COLOR_RED, "no link"); break; }
+                    case LinkState::unknown: { ImGui::TextDisabled("?");                 break; }
                 }
                 for (uint64_t count : {lost, errors})
                 {
@@ -1425,26 +1423,20 @@ namespace kickcat::kickui
                 }
             };
 
-            // Topology nodes are aligned with the slaves; there is none when the tree could not be derived.
-            auto const& nodes = snap->topology.nodes;
-            PortRouting const routing = computePortRouting(snap->topology);
-            for (int i = 0; i < static_cast<int>(nodes.size()); ++i)
+            // Topology nodes are aligned with the slaves.
+            TopologyInfo const& topo = snap->topology;
+            for (int i = 0; i < static_cast<int>(topo.nodes.size()); ++i)
             {
-                End const entry{i, std::max(routing.upstream[i], 0)};
-                bool const up = routing.upstream[i] >= 0;
-                int parent = 0;
-                while ((parent < i) and (nodes[parent].address != nodes[i].parent_address))
+                End const entry{i, std::max(topo.routing.upstream[i], 0)};
+                int const parent = parentIndex(topo, i);
+                if (parent < 0)
                 {
-                    parent += 1;
-                }
-                if (parent == i)
-                {
-                    row("Master - " + portName(entry), up, {entry});
+                    row("Master - " + portName(entry), linkState(topo, i), {entry});
                 }
                 else
                 {
-                    End const from{parent, routing.parent_port[i]};
-                    row(portName(from) + " - " + portName(entry), up, {from, entry});
+                    End const from{parent, topo.routing.parent_port[i]};
+                    row(portName(from) + " - " + portName(entry), linkState(topo, i), {from, entry});
                 }
             }
 
@@ -1456,7 +1448,12 @@ namespace kickcat::kickui
                 {
                     if (not shown[i][p] and (s.port_com[p] or (s.stats.lost_total[p] > 0) or (s.stats.rxerr_total[p] > 0)))
                     {
-                        row(portName({i, p}), s.port_com[p], {{i, p}});
+                        LinkState state = LinkState::down;
+                        if (s.port_com[p])
+                        {
+                            state = LinkState::up;
+                        }
+                        row(portName({i, p}), state, {{i, p}});
                     }
                 }
             }
