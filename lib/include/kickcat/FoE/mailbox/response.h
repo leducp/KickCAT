@@ -36,6 +36,7 @@ namespace kickcat::mailbox::response
         std::unique_ptr<FoE::AbstractWriter> writer_;   // write in progress
         uint32_t packet_{0};            // last packet number sent (read) or received (write)
         bool last_{false};              // read: the last data packet has been sent
+        uint16_t address_{0};           // mailbox address of the last request, given back in the replies
         std::size_t request_size_{0};   // request buffer size used to detect full DATA packets
     };
 }

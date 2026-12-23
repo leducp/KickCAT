@@ -7,6 +7,9 @@
 
 namespace kickcat::mailbox::response
 {
+    // SDO and SDO information aborts: CoE header, service header, abort code
+    constexpr uint16_t ABORT_LEN = sizeof(CoE::Header) + sizeof(CoE::ServiceData) + sizeof(uint32_t);
+
     std::shared_ptr<AbstractMessage> createSDOMessage(Mailbox* mbx, std::vector<uint8_t>&& raw_message)
     {
         auto const* header = pointData<mailbox::Header>(raw_message.data());
@@ -81,7 +84,8 @@ namespace kickcat::mailbox::response
     {
         coe_->service = CoE::Service::SDO_REQUEST;
         sdo_->command = CoE::SDO::request::ABORT;
-        std::memcpy(payload_, &code, sizeof(uint32_t));
+        header_->len  = ABORT_LEN;
+        std::memcpy(pointData<uint8_t>(sdo_), &code, sizeof(uint32_t)); // payload_ may have moved past the size
 
         reply(std::move(data_));
     }
@@ -206,12 +210,14 @@ namespace kickcat::mailbox::response
         auto* rheader = pointData<mailbox::Header>(resp.data());
         auto* rcoe    = pointData<CoE::Header>(rheader);
         auto* rsdo    = pointData<CoE::ServiceData>(rcoe);
-        rheader->type = mailbox::Type::CoE;
+        rheader->address = header->address;
+        rheader->type    = mailbox::Type::CoE;
 
         if (sdo->complete_access != segmented_toggle_)
         {
             rcoe->service = CoE::Service::SDO_REQUEST;
             rsdo->command = CoE::SDO::request::ABORT;
+            rheader->len  = ABORT_LEN;
             uint32_t const code = CoE::SDO::abort::TOGGLE_BIT_NOT_ALTERNATED;
             std::memcpy(pointData<uint8_t>(rsdo), &code, sizeof(uint32_t));
             reply(std::move(resp));
@@ -262,12 +268,14 @@ namespace kickcat::mailbox::response
         auto* rheader = pointData<mailbox::Header>(resp.data());
         auto* rcoe    = pointData<CoE::Header>(rheader);
         auto* rsdo    = pointData<CoE::ServiceData>(rcoe);
-        rheader->type = mailbox::Type::CoE;
+        rheader->address = header->address;
+        rheader->type    = mailbox::Type::CoE;
 
         auto abortWith = [&](uint32_t code)
         {
             rcoe->service = CoE::Service::SDO_REQUEST;
             rsdo->command = CoE::SDO::request::ABORT;
+            rheader->len  = ABORT_LEN;
             std::memcpy(pointData<uint8_t>(rsdo), &code, sizeof(uint32_t));
             reply(std::move(resp));
             segmented_entry_ = nullptr;
@@ -799,6 +807,7 @@ namespace kickcat::mailbox::response
         sdo_->incomplete = 0;
         sdo_->fragments_left = 0;
 
+        header_->len = ABORT_LEN;
         auto payload = pointData<uint8_t>(sdo_);
         std::memcpy(payload, &code, sizeof(uint32_t));
 

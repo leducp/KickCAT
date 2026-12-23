@@ -1,6 +1,5 @@
 #include <algorithm>
 #include <exception>
-#include <limits>
 
 #include "AbstractESC.h"
 #include "debug.h"
@@ -475,11 +474,6 @@ namespace kickcat::mailbox::response
             return;
         }
 
-        if (esc_ == nullptr)
-        {
-            reply_size_ = raw_message.size();
-        }
-
         for (auto it = to_process_.begin(); it != to_process_.end(); ++it)
         {
             ProcessingResult state = (*it)->process(raw_message);
@@ -582,21 +576,38 @@ namespace kickcat::mailbox::response
             return nullptr;
         }
 
+        // As for a slave: the address carries the gateway index, and every reply gives it back.
         std::vector<uint8_t> request(raw_message, raw_message + raw_message_size);
-        auto reply = processRequest(std::move(request));
+        auto* header = pointData<mailbox::Header>(request.data());
+        uint16_t const address = header->address;
+        uint16_t const tag     = mailbox::GATEWAY_MESSAGE_MASK | gateway_index;
+        header->address = tag;
 
-        if (reply.size() < sizeof(mailbox::Header))
+        // The handler built for this request takes the reply size: limit it to what a gateway frame carries.
+        constexpr std::size_t GATEWAY_FRAME_CAPACITY = ETH_MTU_SIZE - sizeof(EthercatHeader);
+        std::size_t const configured_size = reply_size_;
+        reply_size_ = std::min(reply_size_, GATEWAY_FRAME_CAPACITY);
+        handleMessage(std::move(request));
+        reply_size_ = configured_size;
+        process();
+
+        for (auto reply = popReply(); not reply.empty(); reply = popReply())
         {
-            gateway_error("Dictionary produced no reply (gateway_index=%u)\n", gateway_index);
-            return nullptr;
-        }
-        if (reply.size() > std::numeric_limits<uint16_t>::max())
-        {
-            gateway_error("Reply too large: %zu bytes (gateway_index=%u)\n", reply.size(), gateway_index);
-            return nullptr;
+            auto* reply_header = pointData<mailbox::Header>(reply.data());
+            if (reply_header->address != tag)
+            {
+                continue; // left by a previous request
+            }
+            reply_header->address = address;
+
+            // The handlers answer in a buffer of the reply size: send only what the reply uses.
+            std::size_t const used = sizeof(mailbox::Header) + reply_header->len;
+            reply.resize(std::min(reply.size(), used));
+            return std::make_shared<mailbox::request::GatewayMessage>(std::move(reply), gateway_index);
         }
 
-        return std::make_shared<mailbox::request::GatewayMessage>(std::move(reply), gateway_index);
+        gateway_error("Dictionary produced no reply (gateway_index=%u)\n", gateway_index);
+        return nullptr;
     }
 
 

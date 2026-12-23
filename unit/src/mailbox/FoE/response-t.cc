@@ -276,6 +276,21 @@ TEST_F(FoE_Response, replies_carry_the_slave_counter)
     }
 }
 
+TEST_F(FoE_Response, replies_carry_the_address_of_their_request)
+{
+    // A gateway recognises the replies to its requests by their address (ETG.8200)
+    storage.files["fw.bin"] = pattern(CAPACITY + 1);
+    uint16_t address = 1000;
+    for (auto request : {createRequest(FoE::opcode::READ, "fw.bin"), createPDU(FoE::opcode::ACK, 1)})
+    {
+        address += 1;
+        pointData<mailbox::Header>(request.data())->address = address;
+        auto reply = slave.processRequest(std::move(request));
+        ASSERT_FALSE(reply.empty());
+        EXPECT_EQ(address, pointData<mailbox::Header>(reply.data())->address);
+    }
+}
+
 TEST_F(FoE_Response, read_not_found)
 {
     auto foe = master.createFoERead("missing", 0);

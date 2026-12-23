@@ -245,7 +245,7 @@ namespace kickcat::mailbox::response
         void receive();  // Try to receive a message from the ESC
         void send();     // Send a message in the to_send_ queue if any, keep it in the queue if the ESC is not ready yet
 
-        /// \brief Reply buffer size, set from the send mailbox or the latest standalone request.
+        /// \brief Reply buffer size, set from the send mailbox, or from max_allocated_ram_by_msg without an ESC.
         std::size_t replySize() const { return reply_size_; }
 
         // --- Core methods (ESC-independent) ---
@@ -267,7 +267,7 @@ namespace kickcat::mailbox::response
         /// \brief Serve an ETG.8200 gateway request synchronously against this OD and return a
         ///        completed (SUCCESS) GatewayMessage. Contrast with the slave-side
         ///        request::Mailbox::createGatewayMessage which enqueues a pending message.
-        /// \return nullptr on malformed request, no/malformed reply, or oversized reply.
+        /// \return nullptr on malformed request or no reply.
         std::shared_ptr<mailbox::request::GatewayMessage> serveGatewayRequest(
             uint8_t const* raw_message, int32_t raw_message_size, uint16_t gateway_index);
 

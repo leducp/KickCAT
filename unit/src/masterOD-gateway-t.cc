@@ -292,66 +292,122 @@ TEST_F(MasterGatewayTest, full_udp_loop_through_gateway)
 }
 
 
-// A gateway client sizes its request to its own length, but the SDO information handlers write
-// their response into that same buffer: the answer has to fit too.
-TEST_F(MasterGatewayTest, sdo_information_request_too_small_for_its_response)
+static std::vector<uint8_t> createInformationRequest(uint8_t opcode, std::vector<uint8_t> const& arguments)
+{
+    std::size_t const size = sizeof(mailbox::Header) + sizeof(CoE::Header) + sizeof(CoE::ServiceDataInfo) + arguments.size();
+    auto raw = createRawRequest(size, static_cast<uint16_t>(size - sizeof(mailbox::Header)), CoE::Service::SDO_INFORMATION);
+    auto* sdo = pointData<CoE::ServiceDataInfo>(pointData<CoE::Header>(pointData<mailbox::Header>(raw.data())));
+    sdo->opcode = opcode;
+    std::memcpy(pointData<uint8_t>(sdo), arguments.data(), arguments.size());
+    return raw;
+}
+
+
+// A tool sends its request without padding: the size of the datagram says nothing about the reply it accepts.
+TEST_F(MasterGatewayTest, sdo_information_request_without_padding_is_served)
 {
     struct Case
     {
         char const* name;
         uint8_t     opcode;
-        std::size_t size;
+        uint8_t     response;
+        std::vector<uint8_t> arguments;
     };
 
-    // Fixed response sizes are 24 (list), 18 (object description) and 22 (entry description).
     Case const cases[] = {
-        {"GET_OD_LIST", CoE::SDO::information::GET_OD_LIST_REQ, 14},
-        {"GET_OD",      CoE::SDO::information::GET_OD_REQ,      14},
-        {"GET_ED",      CoE::SDO::information::GET_ED_REQ,      16},
-        {"GET_OD_LIST", CoE::SDO::information::GET_OD_LIST_REQ, 23},
+        {"GET_OD_LIST", CoE::SDO::information::GET_OD_LIST_REQ, CoE::SDO::information::GET_OD_LIST_RESP, {0x01, 0x00}},
+        {"GET_OD",      CoE::SDO::information::GET_OD_REQ,      CoE::SDO::information::GET_OD_RESP,      {0x18, 0x10}},
+        {"GET_ED",      CoE::SDO::information::GET_ED_REQ,      CoE::SDO::information::GET_ED_RESP,      {0x18, 0x10, 0x01, 0x00}},
     };
 
     for (auto const& test : cases)
     {
-        uint8_t raw[32] = {0};
-        auto* header = reinterpret_cast<mailbox::Header*>(raw);
-        header->len     = static_cast<uint16_t>(test.size - sizeof(mailbox::Header));
-        header->address = 0;
-        header->type    = mailbox::Type::CoE;
-        auto* coe = pointData<CoE::Header>(header);
-        coe->service = CoE::Service::SDO_INFORMATION;
-        pointData<CoE::ServiceDataInfo>(coe)->opcode = test.opcode;
+        auto raw = createInformationRequest(test.opcode, test.arguments);
+        auto gw_msg = bus.addGatewayMessage(raw.data(), static_cast<int32_t>(raw.size()), 9);
+        ASSERT_NE(nullptr, gw_msg) << test.name;
 
-        auto gw_msg = bus.addGatewayMessage(raw, static_cast<int32_t>(test.size), 9);
-        ASSERT_NE(nullptr, gw_msg) << test.name << " " << test.size;
-        EXPECT_EQ(mailbox::Error::SIZE_TOO_SHORT, mailboxErrorDetail(gw_msg->data()))
-            << test.name << " " << test.size;
+        auto const* reply = reinterpret_cast<mailbox::Header const*>(gw_msg->data());
+        EXPECT_EQ(mailbox::Type::CoE, reply->type) << test.name;
+        EXPECT_EQ(test.response, pointData<CoE::ServiceDataInfo>(pointData<CoE::Header>(reply))->opcode) << test.name;
+        EXPECT_EQ(sizeof(mailbox::Header) + reply->len, gw_msg->size()) << test.name;
     }
 }
 
 
-TEST_F(MasterGatewayTest, sdo_information_list_request_that_fits_is_served)
+TEST_F(MasterGatewayTest, every_abort_carries_its_code)
 {
-    // 24 bytes is the smallest buffer the list response fits in: it must not be refused.
-    uint8_t raw[24] = {0};
-    auto* header = reinterpret_cast<mailbox::Header*>(raw);
-    header->len     = static_cast<uint16_t>(sizeof(raw) - sizeof(mailbox::Header));
-    header->address = 0;
-    header->type    = mailbox::Type::CoE;
-    auto* coe = pointData<CoE::Header>(header);
-    coe->service = CoE::Service::SDO_INFORMATION;
-    auto* sdo = pointData<CoE::ServiceDataInfo>(coe);
-    sdo->opcode = CoE::SDO::information::GET_OD_LIST_REQ;
-    auto const list_type = CoE::SDO::information::ListType::NUMBER;
-    std::memcpy(pointData<uint8_t>(sdo), &list_type, sizeof(list_type));
+    dict_.push_back(CoE::Object{0x2000, CoE::ObjectCode::VAR, "Value", {}});
+    CoE::addEntry<uint32_t>(dict_.back(), 0, 32, 0, CoE::Access::WRITE, CoE::DataType::UNSIGNED32, "Value", 0);
+    dict_.push_back(CoE::Object{0x2001, CoE::ObjectCode::VAR, "Text", {}});
+    CoE::addEntry<char const*>(dict_.back(), 0, 2 * MBX_SIZE * 8, 0, CoE::Access::READ, CoE::DataType::VISIBLE_STRING, "Text", std::string(2 * MBX_SIZE, 'k').c_str());
 
-    auto gw_msg = bus.addGatewayMessage(raw, static_cast<int32_t>(sizeof(raw)), 10);
+    auto createSDO = [](uint8_t command, uint16_t index, uint32_t size, uint16_t payload)
+    {
+        auto raw = createRawRequest(sizeof(mailbox::Header) + 10 + payload, static_cast<uint16_t>(10 + payload), CoE::Service::SDO_REQUEST);
+        raw[8] = command;
+        std::memcpy(raw.data() + 9, &index, sizeof(index));
+        std::memcpy(raw.data() + 12, &size, sizeof(size));
+        return raw;
+    };
+    auto exchange = [&](std::vector<uint8_t> const& raw)
+    {
+        auto gw_msg = bus.addGatewayMessage(raw.data(), static_cast<int32_t>(raw.size()), 14);
+        return std::vector<uint8_t>(gw_msg->data(), gw_msg->data() + gw_msg->size());
+    };
+    auto check = [](std::vector<uint8_t> const& reply, uint32_t code)
+    {
+        ASSERT_EQ(16u, reply.size());
+        EXPECT_EQ(0, std::memcmp(reply.data() + 12, &code, sizeof(code)));
+    };
+
+    check(exchange(createSDO(0x21, 0x2000, 40, 40)), CoE::SDO::abort::DATA_TYPE_LENGTH_MISMATCH);
+    exchange(createSDO(0x40, 0x2001, 0, 0));
+    check(exchange(createSDO(0x70, 0, 0, 0)), CoE::SDO::abort::TOGGLE_BIT_NOT_ALTERNATED);
+    exchange(createSDO(0x21, 0x2000, 4, 0));
+    check(exchange(createSDO(0x10, 0, 0, 0)), CoE::SDO::abort::TOGGLE_BIT_NOT_ALTERNATED);
+    check(exchange(createInformationRequest(CoE::SDO::information::GET_OD_REQ, {0x99, 0x99})), CoE::SDO::abort::OBJECT_DOES_NOT_EXIST);
+}
+
+
+static CoE::Dictionary createCrowdedDictionary()
+{
+    MasterOD od(testIdentity());
+    CoE::Dictionary dict = od.createDictionary();
+    od.populate(dict, std::vector<Slave>(300)); // its object list takes 3 messages of MBX_SIZE
+    return dict;
+}
+
+
+TEST_F(MasterGatewayTest, a_fragmented_reply_does_not_answer_the_next_request)
+{
+    dict_ = createCrowdedDictionary();
+    auto const list = createInformationRequest(CoE::SDO::information::GET_OD_LIST_REQ, {0x01, 0x00});
+    ASSERT_NE(nullptr, bus.addGatewayMessage(list.data(), static_cast<int32_t>(list.size()), 1));
+
+    auto const description = createInformationRequest(CoE::SDO::information::GET_OD_REQ, {0x18, 0x10});
+    auto gw_msg = bus.addGatewayMessage(description.data(), static_cast<int32_t>(description.size()), 2);
     ASSERT_NE(nullptr, gw_msg);
+    auto const* coe = pointData<CoE::Header>(reinterpret_cast<mailbox::Header const*>(gw_msg->data()));
+    EXPECT_EQ(CoE::SDO::information::GET_OD_RESP, pointData<CoE::ServiceDataInfo>(coe)->opcode);
+}
 
-    auto const* reply = reinterpret_cast<mailbox::Header const*>(gw_msg->data());
-    EXPECT_EQ(mailbox::Type::CoE, reply->type);
-    EXPECT_EQ(CoE::SDO::information::GET_OD_LIST_RESP,
-              pointData<CoE::ServiceDataInfo>(pointData<CoE::Header>(reply))->opcode);
+
+TEST_F(MasterGatewayTest, a_reply_fits_in_a_gateway_frame)
+{
+    dict_ = createCrowdedDictionary();
+    dict_[1].entries.clear();
+    CoE::addEntry<char const*>(dict_[1], 0, 2000 * 8, 0, CoE::Access::READ, CoE::DataType::VISIBLE_STRING, "Text", std::string(2000, 'k').c_str());
+    mailbox::response::Mailbox big{4096};
+    big.enableCoE(dict_);
+    bus.setMasterMailbox(&big);
+
+    uint32_t data{0};
+    uint32_t data_size = sizeof(data);
+    mailbox::request::SDOMessage sdo_msg{MBX_SIZE, MBX_SIZE, dict_[1].index, 0, false, CoE::SDO::request::UPLOAD, &data, &data_size, 1ms};
+    auto gw_msg = bus.addGatewayMessage(sdo_msg.data(), static_cast<int32_t>(sdo_msg.size()), 15);
+    ASSERT_NE(nullptr, gw_msg);
+    EXPECT_EQ(16u, gw_msg->size());     // the size alone: the value comes in segments
+    EXPECT_EQ(4096u, big.replySize());  // the limit is the one of the gateway, not of the mailbox
 }
 
 
