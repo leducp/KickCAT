@@ -1,15 +1,12 @@
 # Inside a slave: the ESC
 
-> How does a slave share data with its application in EtherCAT?
->
-> You will learn:
->
-> - what the ESC and the application do
-> - how the ESC uses registers and RAM
-> - how the two SyncManager modes protect shared data
-> - how FMMUs map logical addresses
-> - what the EEPROM stores and
->   what the watchdogs detect
+!!! abstract "TL;DR"
+    - The ESC handles frames at wire speed. The application reaches it through the PDI, for
+      instance SPI.
+    - SyncManagers guard the shared memory: mailbox mode for messages, buffered mode for
+      cyclic data. FMMUs map logical addresses onto the ESC's memory.
+    - The EEPROM holds the SII, which tells the master what the slave is. Watchdogs detect a
+      master or an application that stops.
 
 ## The problem: a fast wire and a slow program
 
@@ -166,3 +163,5 @@ software ESC used in simulation. [The slave stack](../architecture/slave.md) des
   machine](state-machine.md).
 - How the master chooses the logical addresses and the mapping: [Process
   data](process-data.md).
+- The same topic on the [poster][etg-poster]: *SubDevice structure and ESC* and *SM and
+  FMMU*. For full details: [ETG.1000][etg1000].4 and the [ESC datasheets][esc-datasheets].

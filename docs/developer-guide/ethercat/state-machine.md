@@ -1,14 +1,12 @@
 # The EtherCAT state machine
 
-> How does a slave start, change state, and report errors in EtherCAT?
->
-> You will learn:
->
-> - INIT, PRE-OP, SAFE-OP,
->   OP, and BOOT states
-> - what the master configures and what the slave allows in each state
-> - how the master requests a state change and checks the result
-> - how a slave reports an error and returns to a lower state
+!!! abstract "TL;DR"
+    - A slave starts in INIT and moves up through PRE-OP and SAFE-OP to OP, one state at a
+      time. BOOT is for firmware updates.
+    - The master requests a state in AL Control. The slave checks its configuration, then
+      reports its state in AL Status.
+    - When it refuses a request or drops to a lower state, the slave writes the reason in AL
+      Status Code.
 
 ## The problem: start a machine safely
 
@@ -138,4 +136,6 @@ the slave side.
 
 - What the master configures between PRE-OP and SAFE-OP: [Process
   data](process-data.md).
-- Mailbox services available in PRE-OP: [Mailbox protocols](mailboxes.md).
+- Mailbox services available in PRE-OP: [Mailboxes: CoE and FoE](mailboxes.md).
+- The same topic on the [poster][etg-poster]: *ESM*. For full details:
+  [ETG.1000][etg1000].6.

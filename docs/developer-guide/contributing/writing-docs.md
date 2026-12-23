@@ -3,7 +3,8 @@
 !!! abstract "TL;DR"
     - Every page is one of five kinds. Put it in the matching section.
     - Short sentences, one idea per paragraph, a small diagram where it helps.
-    - Explain KickCAT, not EtherCAT: link the [poster][etg-poster] and the ETG specifications.
+    - Teach EtherCAT only in [EtherCAT basics](../ethercat/index.md). Other pages explain how
+      KickCAT uses it and link there.
     - Preview with `uvx zensical@0.1.1 serve`. CI builds with `--strict`.
 
 ## Pick the section
@@ -70,7 +71,8 @@ A topic has one home. Other pages link to it instead of repeating it.
     # <Component>
 
     !!! info "EtherCAT refresher"
-        [Poster][etg-poster] → *<panel>*. Details: [ETG.1000][etg1000].4.
+        Basics: [<page>](../ethercat/<page>.md). [Poster][etg-poster] → *<panel>*.
+        Details: [ETG.1000][etg1000].4.
 
     !!! abstract "TL;DR"
         Three bullets and one block diagram.
@@ -115,21 +117,27 @@ A topic has one home. Other pages link to it instead of repeating it.
 
 ## EtherCAT knowledge
 
-KickCAT pages do not teach EtherCAT. They say what KickCAT does with a concept and link
-the rest.
+EtherCAT is taught in one place, [EtherCAT basics](../ethercat/index.md): the minimum a
+newcomer needs, with one topic per page and the Freedom K64F as the example. Other pages
+explain how KickCAT uses a concept and link to the relevant basics page.
 
 | The reader needs | Source |
 |---|---|
+| The basics, from scratch | [EtherCAT basics](../ethercat/index.md) |
 | What KickCAT does | These docs |
 | A quick protocol refresher | The ETG [poster][etg-poster] |
 | The full detail | The ETG specifications, see the [glossary](../../reference/glossary.md#where-to-look-it-up) |
 
-Start a page that relies on protocol knowledge with a refresher box that names a poster
-panel:
+Keep the basics minimal: teach what a KickCAT user needs to know, and leave register details and
+corner cases to the specifications.
+
+Start a page that relies on protocol knowledge with a refresher box. It links the basics
+page and names a poster panel:
 
 ```markdown
 !!! info "EtherCAT refresher"
-    [Poster][etg-poster] → *SM and FMMU*. Details: [ETG.1000][etg1000].4.
+    Basics: [Inside a slave: the ESC](../ethercat/inside-a-slave.md). [Poster][etg-poster] →
+    *SM and FMMU*. Details: [ETG.1000][etg1000].4.
 ```
 
 The poster panels are *ESM*, *Terminology*, *CoE*, *Process data*, *SubDevice structure and

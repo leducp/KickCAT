@@ -11,8 +11,8 @@
 
 ## Who the guide is for
 
-This guide assumes you can read C++ and have built a CMake project. The EtherCAT
-background chapters introduce EtherCAT. You can start
+This guide assumes you can read C++ and have built a CMake project. The
+[EtherCAT basics](ethercat/index.md) introduce EtherCAT. You can start
 here without experience with industrial networks.
 
 - [What is EtherCAT?](ethercat/what-is-ethercat.md) introduces the protocol and explains its speed.
@@ -27,7 +27,7 @@ here without experience with industrial networks.
 [Overview and principles](architecture/principles.md) explains KickCAT's design principles. [A map of the code](architecture/code-map.md) describes the source directories. Later chapters cover
 individual parts of the stack.
 
-If you already know EtherCAT, skip the EtherCAT background and start at
+If you already know EtherCAT, skip the EtherCAT basics and start with
 [Overview and principles](architecture/principles.md).
 
 ## One example through the guide
@@ -67,7 +67,7 @@ The guide explains the main classes and the order of calls in the API. Use the h
 
 ## A reading path for a newcomer
 
-1. Read the EtherCAT background, from [What is EtherCAT?](ethercat/what-is-ethercat.md) through [Describing a device](ethercat/device-descriptions.md).
+1. Read the [EtherCAT basics](ethercat/index.md), from [What is EtherCAT?](ethercat/what-is-ethercat.md) through [Describing a device](ethercat/device-descriptions.md).
 2. Read [Overview and principles](architecture/principles.md) for the design principles.
 3. Follow [Building](../user-guide/building.md), then run `simulated_bus` as shown in [Your first bus](../get-started/first-bus.md). Watch the slave reach OP.
 4. For master development, read [The master](architecture/master.md), [Transport](architecture/transport.md), and
@@ -78,5 +78,5 @@ The guide explains the main classes and the order of calls in the API. Use the h
 
 ## Where to go next
 
-- [What is EtherCAT?](ethercat/what-is-ethercat.md), the first page of the EtherCAT background.
+- [What is EtherCAT?](ethercat/what-is-ethercat.md), the first page of the EtherCAT basics.
 - The full list of chapters: [the guide's index](index.md).

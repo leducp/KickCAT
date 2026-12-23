@@ -1,6 +1,7 @@
 # Your first bus
 
 !!! info "EtherCAT refresher"
+    Basics: [The EtherCAT state machine](../developer-guide/ethercat/state-machine.md).
     [Poster][etg-poster] → *ESM* and *SubDevice structure and ESC*.
 
 !!! abstract "TL;DR"

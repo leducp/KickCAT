@@ -1,14 +1,11 @@
 # Topology, redundancy and clocks
 
-> How does EtherCAT handle frame
-> routing, broken cables, and clock synchronization?
->
-> You will learn:
->
-> - in what order a frame passes through the slave ports
-> - how slaves connect in a line or a tree
-> - how a ring maintains communication after a cable break
-> - how DC keep a common time
+!!! abstract "TL;DR"
+    - A frame enters a slave on port 0 and visits its other ports in a fixed order. A port
+      with no cable sends the frame on to the next port.
+    - Wiring the last slave to a second master port makes a ring: after a cable break, each
+      half of the bus still answers.
+    - With DC, every slave shares the same time and can act at the same instant.
 
 ## Ports: how a frame travels
 
@@ -145,3 +142,5 @@ models ports, network layouts, broken cables, and DC. See [Simulation internals]
   [Distributed clocks](../architecture/distributed-clocks.md).
 - How the emulator wires a network of software slaves:
   [Simulation internals](../architecture/emulation.md).
+- The same topic on the [poster][etg-poster]: *Frame processing and examples* and *DC unit
+  and synchronization*. For full details: [ETG.1000][etg1000].4.
