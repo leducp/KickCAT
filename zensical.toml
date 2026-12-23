@@ -14,6 +14,7 @@ nav = [
   { "Home" = "index.md" },
   { "Get started" = [
     { "Installation" = "get-started/installation.md" },
+    { "EtherCAT in ten minutes" = "get-started/ethercat-in-ten-minutes.md" },
     { "Your first bus" = "get-started/first-bus.md" },
     { "The ecosystem" = "get-started/ecosystem.md" },
   ] },
@@ -49,7 +50,7 @@ nav = [
     ] },
     { "Architecture" = [
       { "The big picture" = "developer-guide/architecture/big-picture.md" },
-      { "Overview and principles" = "developer-guide/architecture/principles.md" },
+      { "Principles" = "developer-guide/architecture/principles.md" },
       { "A map of the code" = "developer-guide/architecture/code-map.md" },
       { "The master" = "developer-guide/architecture/master.md" },
       { "Transport" = "developer-guide/architecture/transport.md" },

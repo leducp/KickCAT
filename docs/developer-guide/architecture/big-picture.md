@@ -63,7 +63,7 @@ The rounded boxes represent interfaces. The code above them is the same on every
 | `AbstractESC` | `slave::Slave`, `PDO`, the slave mailbox | `Lan9252`, `XMC4800`, `EmulatedESC` | `MockESC` | support a new ESC |
 | `AbstractSPI` | `Lan9252` | SPI drivers for NuttX, the Raspberry Pi and KickOS | `MockSPI` | support a new board |
 | `AbstractEmulatedEEPROM` | an ESC without an EEPROM chip | `XMC4800EEPROM` | | keep the SII in flash |
-| `FoE::AbstractStorage` | the slave's FoE handler | `sim::DirectoryStorage`, or flash storage in a firmware | | serve files |
+| `FoE::AbstractStorage` | the slave's FoE handler | `sim::DirectoryStorage` | `MemoryStorage` | serve files, for instance from flash |
 | `AbstractDiagSocket` | `Gateway` | `UdpDiagSocket` | `MockDiagSocket` | carry mailbox gateway requests |
 | OS layer | everything | one set of sources for each OS, chosen by CMake | a test clock | port to a new OS |
 
@@ -82,14 +82,15 @@ flowchart LR
 
 | Setup | Master socket | Slave ESC | Try it with |
 |---|---|---|---|
-| Hardware | `Socket` on a network card, or `XdpSocket` | `Lan9252` or `XMC4800` on the board | [Hardware](../../user-guide/hardware.md) |
+| Hardware | `Socket` on a network card, or `XdpSocket` | `Lan9252` or `XMC4800` on a KickCAT board; any ESC in a third-party slave | [Hardware](../../user-guide/hardware.md) |
 | One process | `LoopbackSocket` | `EmulatedESC` | [Your first bus](../../get-started/first-bus.md) |
 | Two processes | `TapSocket` (`tap:client`) | `EmulatedESC` in `network_simulator` | [Simulation](../../user-guide/simulation.md) |
 
-In all three setups, the slave side runs the same `slave::Slave` stack as firmware.
+The master works the same way with slaves from any vendor. A KickCAT slave runs the same
+`slave::Slave` stack in all three setups.
 
 ## Where to go next
 
-- Why KickCAT is built this way: [Overview and principles](principles.md).
+- Why KickCAT is built this way: [Principles](principles.md).
 - Where each part lives: [A map of the code](code-map.md).
 - A reading path for your task: the [Developer guide overview](../index.md).

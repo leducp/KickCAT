@@ -124,7 +124,7 @@ validation.
 runtime. The `simulated_bus` example starts with this step.
 
 Checking the configuration on the host lets the tool report errors before the slave
-enters its cycle (see [Overview and principles](principles.md)).
+enters its cycle (see [Principles](principles.md)).
 
 ## Why the XML stays on the host
 

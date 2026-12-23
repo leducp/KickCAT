@@ -111,10 +111,10 @@ To read the board's state, the master sends an `FPRD` for 2 bytes at station add
 1001 and the state register address. The board writes its state into the datagram
 and adds 1 to the WKC. The master expects a WKC of 1.
 
-For one cycle, the master sends a 15-byte `LRW` to the board's logical address. The
-board reads the 3 color bytes and writes its 12 sensor bytes into the remaining
-space. It adds 3 to the WKC, 1 for the read and 2 for the write. The master checks
-for a WKC of 3 and copies the 12 sensor bytes to its inputs.
+For one cycle, the master sends a 12-byte `LRW` to the board's logical address. The
+board takes the 3 color bytes from the start of the data, then writes its 12 sensor
+bytes over the whole range. It adds 3 to the WKC, 1 for the read and 2 for the write. The
+master checks for a WKC of 3 and copies the 12 sensor bytes to its inputs.
 
 Both datagrams can travel in the same frame.
 
@@ -139,5 +139,5 @@ into frames and matched when they return.
 
 - What the slave does with a datagram: [Inside a slave](inside-a-slave.md).
 - How the logical address space is built for the process data: [Process data](process-data.md).
-- The same topic on the [poster][etg-poster]: *Frame processing and examples*, with the
-  *Commands* and *Working Counter* tables. For full details: [ETG.1000][etg1000].4.
+- The poster panel and the specifications for this topic:
+  [Where to look it up](../../reference/glossary.md#where-to-look-it-up).

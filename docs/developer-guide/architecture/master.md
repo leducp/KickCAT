@@ -31,7 +31,7 @@ The library design determines who schedules the cycle.
   the loop and controls the timing.
 
 KickCAT uses the second design. Your `main` runs the loop and decides when to send
-frames. See [Overview and principles](principles.md).
+frames. See [Principles](principles.md).
 
 ## The objects of a master
 

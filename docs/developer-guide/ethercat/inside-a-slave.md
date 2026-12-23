@@ -95,11 +95,11 @@ start address in ESC memory, and direction. As a logical datagram passes, the ES
 checks each FMMU. It copies the bytes in each matching range between the frame and
 ESC memory.
 
-The board needs two FMMUs. The following example assigns separate address ranges to
-its outputs and inputs.
+The board needs two FMMUs. Their logical ranges overlap, because the ESC takes the
+outputs from the frame before it writes the inputs.
 
 - logical 0x0000 to 0x0002, written to the ESC at 0x1800: the 3 output bytes
-- logical 0x0003 to 0x000E, read from the ESC at 0x1C00: the 12 input bytes
+- logical 0x0000 to 0x000B, read from the ESC at 0x1C00: the 12 input bytes
 
 SyncManager 2 buffers the outputs. SyncManager 3 supplies the latest complete
 inputs. An FMMU can also map individual bits, so several slaves can share one
@@ -163,5 +163,5 @@ software ESC used in simulation. [The slave stack](../architecture/slave.md) des
   machine](state-machine.md).
 - How the master chooses the logical addresses and the mapping: [Process
   data](process-data.md).
-- The same topic on the [poster][etg-poster]: *SubDevice structure and ESC* and *SM and
-  FMMU*. For full details: [ETG.1000][etg1000].4 and the [ESC datasheets][esc-datasheets].
+- The poster panel and the specifications for this topic:
+  [Where to look it up](../../reference/glossary.md#where-to-look-it-up).

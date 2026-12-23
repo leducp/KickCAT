@@ -137,5 +137,5 @@ the slave side.
 - What the master configures between PRE-OP and SAFE-OP: [Process
   data](process-data.md).
 - Mailbox services available in PRE-OP: [Mailboxes: CoE and FoE](mailboxes.md).
-- The same topic on the [poster][etg-poster]: *ESM*. For full details:
-  [ETG.1000][etg1000].6.
+- The poster panel and the specifications for this topic:
+  [Where to look it up](../../reference/glossary.md#where-to-look-it-up).

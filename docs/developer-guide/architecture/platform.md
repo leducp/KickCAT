@@ -51,7 +51,7 @@ The OS headers are in `kickcat/OS/`.
 | `Filesystem.h` | A few file operations, used by the simulator and the tools. |
 
 Applications, tools, and the simulator can use `Thread`, `Mutex`, and
-`ConditionVariable`. The stack starts no threads (see [Overview and principles](principles.md)). A
+`ConditionVariable`. The stack starts no threads (see [Principles](principles.md)). A
 slave-only target can omit these services.
 
 `types.h` selects types such as `os_mutex`, `os_socket`, and `os_shm` from the

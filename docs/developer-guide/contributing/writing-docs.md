@@ -3,8 +3,9 @@
 !!! abstract "TL;DR"
     - Every page is one of five kinds. Put it in the matching section.
     - Short sentences, one idea per paragraph, a small diagram where it helps.
-    - Teach EtherCAT only in [EtherCAT basics](../ethercat/index.md). Other pages explain how
-      KickCAT uses it and link there.
+    - Teach EtherCAT only in [EtherCAT in ten minutes](../../get-started/ethercat-in-ten-minutes.md)
+      and [EtherCAT basics](../ethercat/index.md). Other pages explain how KickCAT uses it and
+      link there.
     - Preview with `uvx zensical@0.1.1 serve`. CI builds with `--strict`.
 
 ## Pick the section
@@ -117,19 +118,23 @@ A topic has one home. Other pages link to it instead of repeating it.
 
 ## EtherCAT knowledge
 
-EtherCAT is taught in one place, [EtherCAT basics](../ethercat/index.md): the minimum a
-newcomer needs, with one topic per page and the Freedom K64F as the example. Other pages
-explain how KickCAT uses a concept and link to the relevant basics page.
+EtherCAT is taught in two steps, with the Freedom K64F as the example.
+[EtherCAT in ten minutes](../../get-started/ethercat-in-ten-minutes.md) is the minimum a
+newcomer needs, on one page. [EtherCAT basics](../ethercat/index.md) goes deeper, with one
+topic per page. Other pages explain how KickCAT uses a concept and link to the relevant basics
+page.
 
 | The reader needs | Source |
 |---|---|
-| The basics, from scratch | [EtherCAT basics](../ethercat/index.md) |
+| A first introduction | [EtherCAT in ten minutes](../../get-started/ethercat-in-ten-minutes.md) |
+| One topic in more depth | [EtherCAT basics](../ethercat/index.md) |
 | What KickCAT does | These docs |
 | A quick protocol refresher | The ETG [poster][etg-poster] |
 | The full detail | The ETG specifications, see the [glossary](../../reference/glossary.md#where-to-look-it-up) |
 
-Keep the basics minimal: teach what a KickCAT user needs to know, and leave register details and
-corner cases to the specifications.
+Keep the introduction to one page, and define each term where it first appears. Leave corner
+cases to the specifications. The glossary holds the only
+[list of poster panels and specifications by topic](../../reference/glossary.md#where-to-look-it-up).
 
 Start a page that relies on protocol knowledge with a refresher box. It links the basics
 page and names a poster panel:

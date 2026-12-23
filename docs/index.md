@@ -74,8 +74,9 @@ flowchart LR
 
     ---
 
-    Learn the essentials in eight short pages, then keep the ETG poster at hand.
+    Follow one frame through one board, then keep the ETG poster at hand.
 
+    [EtherCAT in ten minutes](get-started/ethercat-in-ten-minutes.md) ·
     [EtherCAT basics](developer-guide/ethercat/index.md) · [Poster][etg-poster] ·
     [Glossary](reference/glossary.md)
 
