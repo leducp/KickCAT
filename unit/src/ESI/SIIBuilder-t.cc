@@ -301,3 +301,30 @@ TEST(SIIBuilder, raw_eeprom_image_is_returned_verbatim)
     auto image = ESI::buildEepromImage(dev);
     ASSERT_EQ(image, (std::vector<uint8_t>{0xDE, 0xAD, 0xBE, 0xEF}));
 }
+
+TEST(SIIBuilder, maps_physics_to_general_port_types)
+{
+    ESI::Device dev = makeInputDevice();
+    dev.physics = "YKH";
+    auto bytes = ESI::buildSII(dev).serialize();
+
+    eeprom::SII parsed;
+    parsed.parse(bytes.data(), bytes.size());
+
+    // ETG.2010 general category: 1 = MII, 3 = EBUS, 0 = not used.
+    ASSERT_EQ(parsed.general.port_0, 1u);
+    ASSERT_EQ(parsed.general.port_1, 3u);
+    ASSERT_EQ(parsed.general.port_2, 1u);
+    ASSERT_EQ(parsed.general.port_3, 0u);
+}
+
+TEST(SIIBuilder, no_physics_leaves_ports_unused)
+{
+    ESI::Device dev = makeInputDevice();
+    eeprom::SII sii = ESI::buildSII(dev);
+
+    ASSERT_EQ(sii.general.port_0, 0u);
+    ASSERT_EQ(sii.general.port_1, 0u);
+    ASSERT_EQ(sii.general.port_2, 0u);
+    ASSERT_EQ(sii.general.port_3, 0u);
+}

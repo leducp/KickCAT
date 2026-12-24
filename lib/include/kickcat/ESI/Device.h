@@ -275,6 +275,7 @@ namespace kickcat::ESI
         uint32_t     serial_no    = 0;
         std::string  name;
         std::string  group_type;
+        std::string  physics;       // <Device Physics="YYKK">: one char per port (Y/H = MII, K = EBUS)
         uint16_t     profile_no = 0;
 
         std::string  vendor_name;

@@ -395,6 +395,7 @@ TEST(ESIParser, loadDevice_populates_aggregate)
     ASSERT_EQ(device.revision_no,  0x1u);
     ASSERT_EQ(device.name,         "KickCAT ESI Test Basic");
     ASSERT_EQ(device.group_type,   "KickCAT Test Devices");
+    ASSERT_EQ(device.physics,      "YY");
     ASSERT_EQ(device.profile_no,   5001u);
     ASSERT_EQ(device.dictionary.size(), 9u);
 }
