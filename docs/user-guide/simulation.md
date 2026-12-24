@@ -32,6 +32,9 @@ EtherCAT Slave Controller and is driven by the real slave stack
 - PDI and process-data watchdogs.
 - ECAT reset sequence (0x0040): reported to the host through `resetRequested()`;
   the host calls `powerOnReset()` and restarts the slave stack.
+- Device emulation (EEPROM word 0 bit 8): AL status mirrors AL control, FMMUs
+  are applied as soon as the master writes them, and the process-data watchdog
+  only falls back to SAFE_OP from SAFE_OP or OP.
 - Per-port loopback behaviour (open/closed ports, circulating frames).
 
 A slave image is built either from a pre-made EEPROM `.bin` or, preferably,

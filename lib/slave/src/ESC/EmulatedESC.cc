@@ -871,6 +871,7 @@ namespace kickcat
             *wkc += 1;
             dcTimeLoopWrite(offset, header->len);
             resetSequenceWrite(offset, data, header->len);
+            fmmuRegisterWrite(offset, header->len);
         }
     }
 
@@ -917,6 +918,7 @@ namespace kickcat
             *wkc += 2;
             dcTimeLoopWrite(offset, header->len);
             resetSequenceWrite(offset, swap, header->len);
+            fmmuRegisterWrite(offset, header->len);
         }
     }
 
@@ -939,6 +941,7 @@ namespace kickcat
             *wkc += 2;
             dcTimeLoopWrite(offset, header->len);
             resetSequenceWrite(offset, swap, header->len);
+            fmmuRegisterWrite(offset, header->len);
         }
     }
 
@@ -977,6 +980,20 @@ namespace kickcat
 
             syncs_.push_back(sync);
         }
+    }
+
+
+    void EmulatedESC::fmmuRegisterWrite(uint16_t offset, uint16_t size)
+    {
+        if (not (memory_.esc_configuration & 0x01))
+        {
+            return;
+        }
+        if ((offset >= (reg::FMMU + sizeof(memory_.fmmu))) or ((offset + size) <= reg::FMMU))
+        {
+            return;
+        }
+        configureFmmus();
     }
 
 
@@ -1069,8 +1086,11 @@ namespace kickcat
                 }
                 // Real ESCs never write AL_CONTROL (0x120, master-owned). Without a PDI
                 // application (device emulation) the ESC drops AL_STATUS itself; otherwise
-                // the application observes WDOG_STATUS and performs the fallback.
-                if (memory_.esc_configuration & 0x01)
+                // the application observes WDOG_STATUS and performs the fallback. The drop
+                // only applies from SAFE_OP or OP: below, it would raise the state.
+                uint16_t const state = memory_.al_status & 0xF;
+                bool const running = (state == State::SAFE_OP) or (state == State::OPERATIONAL);
+                if ((memory_.esc_configuration & 0x01) and running)
                 {
                     memory_.al_status = (memory_.al_status & 0xFFF0) | State::SAFE_OP | AL_STATUS_ERR_IND;
                     memory_.al_status_code = SYNC_MANAGER_WATCHDOG; // SM Watchdog code

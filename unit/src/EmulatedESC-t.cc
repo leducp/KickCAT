@@ -1063,3 +1063,97 @@ TEST(EmulatedESC, power_on_reset_restores_registers)
     esc.read(reg::ESC_DL_STATUS, &dl_status_read, sizeof(dl_status_read));
     ASSERT_EQ(dl_status_read, dl_status);
 }
+
+namespace
+{
+    void ecatWriteFmmu0(EmulatedESC& esc, fmmu::Register fmmu)
+    {
+        uint16_t wkc = 0;
+        DatagramHeader header{Command::BWR, 0, createAddress(0, reg::FMMU), sizeof(fmmu), 0, 0, 0, 0};
+        esc.processDatagram(&header, &fmmu, &wkc);
+        ASSERT_EQ(wkc, 1);
+    }
+
+    fmmu::Register makeFmmu(uint8_t type, uint16_t physical_address)
+    {
+        fmmu::Register fmmu;
+        memset(&fmmu, 0, sizeof(fmmu::Register));
+        fmmu.type             = type;   // 2 = output (master->slave), 1 = input
+        fmmu.logical_address  = 0x2000;
+        fmmu.length           = 1;
+        fmmu.logical_stop_bit = 0x7;
+        fmmu.physical_address = physical_address;
+        fmmu.activate         = 1;
+        return fmmu;
+    }
+
+    uint16_t logicalRead(EmulatedESC& esc, uint8_t& value)
+    {
+        uint16_t wkc = 0;
+        DatagramHeader header{Command::LRD, 0, 0x2000, sizeof(value), 0, 0, 0, 0};
+        esc.processDatagram(&header, &value, &wkc);
+        return wkc;
+    }
+}
+
+TEST(EmulatedESC, device_emulation_maps_fmmu_on_register_write)
+{
+    constexpr uint16_t USER_RAM = 0x0F80;
+    uint8_t const value = 0x5A;
+
+    // Device emulation: the FMMU maps at once, in INIT.
+    EmulatedESC esc;
+    esc.loadEeprom(std::vector<uint16_t>{0x0104, 0, 0, 0, 0});
+    esc.write(USER_RAM, &value, sizeof(value));
+    ecatWriteFmmu0(esc, makeFmmu(1, USER_RAM));
+
+    uint8_t read_back = 0;
+    ASSERT_EQ(logicalRead(esc, read_back), 1);
+    ASSERT_EQ(read_back, value);
+
+    // With a PDI application, mapping still waits for the PRE_OP to SAFE_OP transition.
+    EmulatedESC esc_pdi;
+    esc_pdi.write(USER_RAM, &value, sizeof(value));
+    ecatWriteFmmu0(esc_pdi, makeFmmu(1, USER_RAM));
+
+    read_back = 0;
+    ASSERT_EQ(logicalRead(esc_pdi, read_back), 0);
+    ASSERT_EQ(read_back, 0);
+}
+
+TEST(EmulatedESC, watchdog_device_emulation_does_not_raise_pre_op)
+{
+    EmulatedESC esc;
+    esc.loadEeprom(std::vector<uint16_t>{0x0104, 0, 0, 0, 0});
+
+    uint16_t wkc = 0;
+    DatagramHeader header{Command::NOP, 0, 0, 0, 0, 0, 0, 0};
+    uint8_t const pre_op = State::PRE_OP;
+    esc.write(reg::AL_CONTROL, &pre_op, sizeof(pre_op));
+    esc.processDatagram(&header, nullptr, &wkc);  // device emulation mirrors AL_CONTROL
+
+    uint8_t al_status = 0;
+    esc.read(reg::AL_STATUS, &al_status, sizeof(al_status));
+    ASSERT_EQ(State::PRE_OP, al_status);
+
+    uint16_t divider = 2498;
+    esc.write(reg::WDG_DIVIDER, &divider, 2);
+    uint16_t wdg_time = 100;
+    esc.write(reg::WDG_TIME_PDO, &wdg_time, 2);
+
+    // Outputs mapped in PRE_OP arm the watchdog before the master sends any.
+    ecatWriteFmmu0(esc, makeFmmu(2, 0x1000));
+
+    // the mocked clock advances 1ms per call in unit tests; 30 cycles exceed the 10ms window.
+    for (int i = 0; i < 30; ++i)
+    {
+        esc.processDatagram(&header, nullptr, &wkc);
+    }
+
+    uint16_t status = 0;
+    esc.read(reg::WDOG_STATUS, &status, sizeof(status));
+    ASSERT_EQ(status & 0x01, 0);  // expired
+
+    esc.read(reg::AL_STATUS, &al_status, sizeof(al_status));
+    ASSERT_EQ(State::PRE_OP, al_status);
+}
