@@ -553,6 +553,27 @@ TEST(EmulatedESC, ecat_frmw_reads_reference_clock)
     ASSERT_LE(read_back, after);
 }
 
+TEST(EmulatedESC, ecat_32bit_system_time_write_compares_lower_half)
+{
+    EmulatedESC esc;
+
+    // Offset to a 64-bit epoch, as a master does before a 32-bit system time distribution:
+    // the register upper half still holds a stale (zero) copy.
+    int64_t const offset = 0x18F35A2000000000ll;
+    esc.write(reg::DC_SYSTEM_TIME_OFFSET, &offset, sizeof(offset));
+
+    uint32_t low = static_cast<uint32_t>(esc.localSystemTime().count()) + 1000;
+    uint16_t wkc = 0;
+    DatagramHeader header{Command::BWR, 0, createAddress(0, reg::DC_SYSTEM_TIME), sizeof(low), 0, 0, 0, 0};
+    esc.processDatagram(&header, &low, &wkc);
+    ASSERT_EQ(wkc, 1);
+
+    // Compared on 64 bits, the stale upper half would saturate the difference (~2.1s).
+    uint32_t raw = 0;
+    esc.read(reg::DC_SYSTEM_TIME_DIFF, &raw, sizeof(raw));
+    ASSERT_LT(raw & 0x7FFFFFFF, 100'000'000u);
+}
+
 TEST(EmulatedESC, ecat_eeprom_reload_reapplies_config)
 {
     EmulatedESC esc;
