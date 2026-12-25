@@ -52,6 +52,16 @@ namespace kickcat
     }
 
 
+    namespace
+    {
+        // ESCs set SOURCE_MAC[1] on processing (ESC datasheet sec. I 3): the other bytes tell the sending port.
+        bool sentOnNominalPort(Frame& frame)
+        {
+            return std::equal(PRIMARY_IF_MAC + 1, PRIMARY_IF_MAC + MAC_SIZE, frame.ethernet()->src + 1);
+        }
+    }
+
+
     Link::Link(std::shared_ptr<AbstractSocket> socket_nominal,
                                    std::shared_ptr<AbstractSocket> socket_redundancy,
                                    std::function<void(void)> const& redundancyActivatedCallback,
@@ -87,9 +97,20 @@ namespace kickcat
         }
 
         addDatagramToFrame(index_head_, command, address, data, data_size);
-        callbacks_[index_head_].process = process;
-        callbacks_[index_head_].error = error;
-        callbacks_[index_head_].status = DatagramState::LOST;
+        Callbacks& callback = callbacks_[index_head_];
+        callback.process = process;
+        callback.error = error;
+        callback.status = DatagramState::LOST;
+        callback.rmw_size = 0;
+        if ((command == Command::FRMW) and (data_size <= callback.rmw_payload.size()))
+        {
+            callback.rmw_payload.fill(0);
+            if (data != nullptr)
+            {
+                std::memcpy(callback.rmw_payload.data(), data, data_size);
+            }
+            callback.rmw_size = data_size;
+        }
         ++index_head_;
 
         if (frame_nominal_.isFull())
@@ -343,9 +364,14 @@ namespace kickcat
         nanoseconds deadline = now() + timeout_;
 
         socket_redundancy_->setTimeout(timeout_);
-        if (readFrame(*socket_redundancy_, frame_nominal_) < 0)
+        int32_t const read_nominal = readFrame(*socket_redundancy_, frame_nominal_);
+        if (read_nominal < 0)
         {
             link_warning("Nominal frame read fail\n");
+        }
+        else if (read_nominal > 0)
+        {
+            ring_closed_ = sentOnNominalPort(frame_nominal_);
         }
 
         nanoseconds remaining_timeout = deadline - now();
@@ -353,9 +379,14 @@ namespace kickcat
         nanoseconds timeout_second_socket = std::max(remaining_timeout, min_timeout);
 
         socket_nominal_->setTimeout(timeout_second_socket);
-        if (readFrame(*socket_nominal_, frame_redundancy_) < 0)
+        int32_t const read_redundancy = readFrame(*socket_nominal_, frame_redundancy_);
+        if (read_redundancy < 0)
         {
             link_warning("Redundancy frame read fail\n");
+        }
+        else if (read_redundancy > 0)
+        {
+            ring_closed_ = not sentOnNominalPort(frame_redundancy_);
         }
     }
 
@@ -461,10 +492,29 @@ namespace kickcat
                 }
                 break;
             }
+            case Command::ARMW:
+            case Command::FRMW:
+            {
+                // Read data cannot be attributed to a copy from the wkc alone. FRMW reads one slave: only the copy that
+                // passed it differs from the payload as sent. Otherwise (ARMW positions count on each side, so both
+                // copies read a slave; FRMW payload over 8 bytes) keep the copy sent on the nominal port.
+                Callbacks const& sent = callbacks_[header_nominal->index];
+                if (sent.rmw_size == header_nominal->len)
+                {
+                    if (std::memcmp(data_nominal, sent.rmw_payload.data(), sent.rmw_size) == 0)
+                    {
+                        std::memcpy(data_nominal, data_redundancy, header_nominal->len);
+                    }
+                }
+                else if ((not sentOnNominalPort(frame_nominal_)) and sentOnNominalPort(frame_redundancy_))
+                {
+                    std::memcpy(data_nominal, data_redundancy, header_nominal->len);
+                }
+                break;
+            }
             default:
             {
-                // Write commands echo the sent payload, identical in both copies; ARMW/FRMW read
-                // data cannot be attributed to a copy from the wkc alone. Keep the nominal copy.
+                // Write commands echo the sent payload, identical in both copies: keep the nominal copy.
                 break;
             }
         }
