@@ -34,6 +34,7 @@ nav = [
     { "Simulation" = "user-guide/simulation.md" },
     { "Tools" = "user-guide/tools.md" },
     { "Performance" = "user-guide/realtime.md" },
+    { "ENI" = "user-guide/eni.md" },
   ] },
   { "Developer guide" = [
     { "Overview" = "developer-guide/index.md" },
