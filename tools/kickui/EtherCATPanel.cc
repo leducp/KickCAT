@@ -168,7 +168,7 @@ namespace kickcat::kickui
             ImGui::SeparatorText("Mapping");
             if (device.isConfigured())
             {
-                ImGui::TextColored(COLOR_GREEN, "included \xe2\x80\x94 Apply mapping (sidebar) to operate");
+                ImGui::TextColored(COLOR_GREEN, "Included: Apply mapping (toolbar) to operate");
                 ImGui::SameLine();
                 ImGui::BeginDisabled(session.isOperatingAny());
                 if (ImGui::Button("Remove")) { device.unconfigureSlave(); }

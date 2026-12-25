@@ -69,7 +69,7 @@ namespace kickcat::kickui
 
         bool red = snap->redundancy_active;
         if (red and not prev_redundancy_)     { log(REDUNDANCY_ACTIVE_TEXT, false); }
-        if (not red and prev_redundancy_)     { log("Cable redundancy cleared \xe2\x80\x94 ring intact", false); }
+        if (not red and prev_redundancy_)     { log("Cable redundancy cleared: ring intact", false); }
         prev_redundancy_ = red;
 
         if (have_prev_ and (static_cast<int>(prev_al_.size()) == n))
@@ -83,14 +83,14 @@ namespace kickcat::kickui
                     bool sev = (a & AL_ERROR_BIT) != 0;
                     if (sev)
                     {
-                        std::snprintf(line, sizeof(line), "S%d  %s \xe2\x86\x92 %s+ERR  (0x%04X %s)",
+                        std::snprintf(line, sizeof(line), "S%d  %s -> %s+ERR  (0x%04X %s)",
                                       slave_label(i), stateLabel(prev_al_[i]), stateLabel(a),
                                       snap->slaves[i].stats.al_status_code,
                                       ALStatus_to_string(snap->slaves[i].stats.al_status_code));
                     }
                     else
                     {
-                        std::snprintf(line, sizeof(line), "S%d  %s \xe2\x86\x92 %s",
+                        std::snprintf(line, sizeof(line), "S%d  %s -> %s",
                                       slave_label(i), stateLabel(prev_al_[i]), stateLabel(a));
                     }
                     log(line, sev);

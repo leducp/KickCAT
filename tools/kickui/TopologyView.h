@@ -17,16 +17,13 @@ namespace kickcat::kickui
 {
     class BusSession;
 
-    // Upstream/parent-port inference from DL_STATUS, shared by the graph, the
-    // text export and the break list: the frame enters a slave on its lowest
-    // communicating port; the parent reaches each child through its remaining
-    // communicating ports in EtherCAT processing order (0 -> 3 -> 1 -> 2).
-    struct PortRouting
-    {
-        std::vector<int> upstream;      // entry port per node (-1 = no communicating port)
-        std::vector<int> parent_port;   // port on the parent feeding this node (-1 = root)
-    };
     PortRouting computePortRouting(TopologyInfo const& topo);
+
+    int parentIndex(TopologyInfo const& topo, int node);   // -1 = the master
+
+    // State of the cable feeding a node, told by the node, else by its parent. Unknown when neither answers.
+    enum class LinkState { up, down, unknown };
+    LinkState linkState(TopologyInfo const& topo, int node);
 
     // The "Bus Topology" tab: legend, drawn graph (boxes + cables + break marks +
     // break/heal context menu), text tree, and the clipboard/file export.
