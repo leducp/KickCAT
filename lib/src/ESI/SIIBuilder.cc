@@ -69,9 +69,12 @@ namespace
         switch (physics[port])
         {
             case 'Y':
-            case 'H':
             {
                 return 1;
+            }
+            case 'H':
+            {
+                return 4;
             }
             case 'K':
             {
