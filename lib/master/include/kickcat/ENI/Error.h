@@ -15,6 +15,7 @@ namespace kickcat::ENI
         slave_count_mismatch,
         identity_mismatch,      // SII identity or explicit identification differs
         mailbox_mismatch,       // mailbox protocols or SM0/SM1 differ
+        process_data_mismatch,  // the programmed process data differs from the ENI ProcessData
     };
 
     std::error_category const& eni_error_category();
