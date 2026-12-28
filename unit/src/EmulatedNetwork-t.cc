@@ -107,6 +107,7 @@ TEST(EmulatedNetwork, dl_status_matches_legacy_line_topology)
     for (size_t i = 0; i < 3; ++i)
     {
         uint16_t dl = dlStatus(*slaves[i]);
+        EXPECT_EQ(dl & 0x0003, 0x0003);   // PDI operational (EEPROM loaded), PDI watchdog not expired
         EXPECT_TRUE(pl(dl, 0) and com(dl, 0));
         EXPECT_FALSE(pl(dl, 2) or pl(dl, 3));
         if (i + 1 < 3)

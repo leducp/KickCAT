@@ -206,7 +206,9 @@ namespace kickcat
     {
         for (auto& node : nodes_)
         {
-            uint16_t dl = 0;
+            // Bit 0: PDI operational (the emulated EEPROM is loaded at once), bit 1: PDI watchdog
+            // not expired (not modeled). Some masters wait for bit 0 before reading the EEPROM.
+            uint16_t dl = 0x0003;
             for (uint8_t p = 0; p < PORT_COUNT; ++p)
             {
                 Port const& port = node.ports[p];
