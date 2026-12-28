@@ -981,10 +981,6 @@ namespace kickcat
 
     void EmulatedESC::fmmuRegisterWrite(uint16_t offset, uint16_t size)
     {
-        if (not (memory_.esc_configuration & 0x01))
-        {
-            return;
-        }
         if ((offset >= (reg::FMMU + sizeof(memory_.fmmu))) or ((offset + size) <= reg::FMMU))
         {
             return;

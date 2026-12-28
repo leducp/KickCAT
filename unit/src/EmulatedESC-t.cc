@@ -1075,29 +1075,26 @@ namespace
     }
 }
 
-TEST(EmulatedESC, device_emulation_maps_fmmu_on_register_write)
+TEST(EmulatedESC, fmmu_maps_on_register_write)
 {
     constexpr uint16_t USER_RAM = 0x0F80;
     uint8_t const value = 0x5A;
 
-    // Device emulation: the FMMU maps at once, in INIT.
-    EmulatedESC esc;
-    esc.loadEeprom(std::vector<uint16_t>{0x0104, 0, 0, 0, 0});
-    esc.write(USER_RAM, &value, sizeof(value));
-    ecatWriteFmmu0(esc, makeFmmu(1, USER_RAM));
+    // The FMMU maps at once, in INIT, with or without a PDI application.
+    for (bool device_emulation : {true, false})
+    {
+        EmulatedESC esc;
+        if (device_emulation)
+        {
+            esc.loadEeprom(std::vector<uint16_t>{0x0104, 0, 0, 0, 0});
+        }
+        esc.write(USER_RAM, &value, sizeof(value));
+        ecatWriteFmmu0(esc, makeFmmu(1, USER_RAM));
 
-    uint8_t read_back = 0;
-    ASSERT_EQ(logicalRead(esc, read_back), 1);
-    ASSERT_EQ(read_back, value);
-
-    // With a PDI application, mapping still waits for the PRE_OP to SAFE_OP transition.
-    EmulatedESC esc_pdi;
-    esc_pdi.write(USER_RAM, &value, sizeof(value));
-    ecatWriteFmmu0(esc_pdi, makeFmmu(1, USER_RAM));
-
-    read_back = 0;
-    ASSERT_EQ(logicalRead(esc_pdi, read_back), 0);
-    ASSERT_EQ(read_back, 0);
+        uint8_t read_back = 0;
+        ASSERT_EQ(logicalRead(esc, read_back), 1);
+        ASSERT_EQ(read_back, value);
+    }
 }
 
 TEST(EmulatedESC, watchdog_device_emulation_does_not_raise_pre_op)

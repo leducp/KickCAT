@@ -255,8 +255,8 @@ namespace kickcat
         void configureSMs();
         void configureFmmus();
 
-        // Device emulation (no PDI application): the FMMUs are pure hardware, they map as soon
-        // as the master writes their registers, whatever the AL state.
+        // The FMMUs are pure hardware: they map as soon as the master writes their registers,
+        // whatever the AL state.
         void fmmuRegisterWrite(uint16_t offset, uint16_t size);
 
         // DC time machinery: both helpers self-filter on the accessed range, and are
