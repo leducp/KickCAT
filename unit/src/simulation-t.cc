@@ -1,6 +1,13 @@
 #include <gtest/gtest.h>
 #include <nlohmann/json.hpp>
 
+#include <string>
+#include <vector>
+
+#include "kickcat/ESC/EmulatedESC.h"
+#include "kickcat/OS/Filesystem.h"
+#include "kickcat/protocol.h"
+#include "kickcat/simulation/SimulatedSlave.h"
 #include "kickcat/simulation/Topology.h"
 
 using namespace kickcat;
@@ -47,4 +54,40 @@ TEST(ParseTopology, rejects_out_of_range_port)
 {
     json topo = {{"injection", {{"node", 0}, {"port", 9}}}};
     EXPECT_THROW(parseTopology(topo, 3), std::runtime_error);  // port 9 >= PORT_COUNT
+}
+
+namespace
+{
+    constexpr char const* PHYSICS_CONFIG = "physics_sim_test.json";
+    constexpr char const* PHYSICS_ESI    = "physics_sim_test.xml";
+
+    // Builds a slave from the basic test ESI with its Physics attribute replaced, and returns
+    // the port descriptor register (0x0007) seen by the slave.
+    uint8_t portDescriptorFor(std::string const& physics)
+    {
+        std::vector<uint8_t> raw = filesystem::readFile("kickcat_esi_test_basic.xml").value();
+        std::string esi(raw.begin(), raw.end());
+        std::string const original = "Physics=\"YY\"";
+        std::size_t pos = esi.find(original);
+        EXPECT_NE(pos, std::string::npos);
+        esi.replace(pos, original.size(), "Physics=\"" + physics + "\"");
+
+        EXPECT_TRUE(filesystem::writeFile(PHYSICS_ESI, esi));
+        EXPECT_TRUE(filesystem::writeFile(PHYSICS_CONFIG, std::string{"{\"esi\": \""} + PHYSICS_ESI + "\"}"));
+
+        SimulatedSlave sim = buildSlave(PHYSICS_CONFIG);
+        uint8_t desc = 0;
+        sim.esc->read(reg::PORT_DESC, &desc, sizeof(desc));
+
+        EXPECT_TRUE(filesystem::removeFile(PHYSICS_CONFIG));
+        EXPECT_TRUE(filesystem::removeFile(PHYSICS_ESI));
+        return desc;
+    }
+}
+
+TEST(SimulatedSlave, port_descriptor_follows_esi_physics)
+{
+    EXPECT_EQ(portDescriptorFor("YY"),   0x0F);  // ports 0-1 MII
+    EXPECT_EQ(portDescriptorFor("YYKK"), 0xAF);  // ports 0-1 MII, ports 2-3 EBUS
+    EXPECT_EQ(portDescriptorFor("KK"),   0x0A);  // ports 0-1 EBUS
 }

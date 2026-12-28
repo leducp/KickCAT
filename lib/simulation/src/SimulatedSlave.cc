@@ -90,6 +90,28 @@ namespace kickcat::sim
         }
     }
 
+    // ESC port descriptor (0x0007) from an ESI Physics string: 2 bits per port,
+    // 3 = MII (Y/H), 2 = EBUS (K), 0 = not implemented.
+    uint8_t portDescriptor(std::string const& physics)
+    {
+        uint8_t desc = 0;
+        std::size_t ports = std::min<std::size_t>(physics.size(), 4);
+        for (std::size_t i = 0; i < ports; ++i)
+        {
+            uint8_t code = 0;
+            if ((physics[i] == 'Y') or (physics[i] == 'H'))
+            {
+                code = 3;
+            }
+            else if (physics[i] == 'K')
+            {
+                code = 2;
+            }
+            desc = static_cast<uint8_t>(desc | (code << (2 * i)));
+        }
+        return desc;
+    }
+
     SimulatedSlave buildSlave(std::string const& config_path)
     {
         std::string config_dir = filesystem::parent(config_path);
@@ -136,6 +158,10 @@ namespace kickcat::sim
                 CoE::materializeStorage(device.dictionary);
                 eeprom_image = ESI::buildEepromImage(device);
                 sim.esc->loadEeprom(eeprom_image);
+                if (not device.physics.empty())
+                {
+                    sim.esc->setPortDescriptor(portDescriptor(device.physics));
+                }
                 configureDeviceDictionary(sim, device);
             }
             catch (std::exception const& e)

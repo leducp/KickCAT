@@ -241,6 +241,10 @@ Device Parser::buildDeviceFromElement(XMLElement* device_node)
     device.serial_no    = typeAttribute(device_node, "SerialNo"   ).value_or(0);
     device.name         = optionalText(device_node, "Name");
     device.group_type   = optionalText(device_node, "GroupType");
+    if (char const* physics = device_node->Attribute("Physics"))
+    {
+        device.physics = physics;
+    }
 
     // <Profile> is optional in real-world ESIs — Beckhoff IO terminal entries
     // and other simple slaves have no CoE dictionary. Accept devices without
