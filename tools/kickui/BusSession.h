@@ -271,6 +271,9 @@ namespace kickcat::kickui
         // slaveAlStatus) source from it. Null until the first publish.
         std::shared_ptr<BusSnapshot const> snapshot() const;
 
+        // Fallbacks and degraded modes since the last call, oldest first.
+        std::vector<Notice> takeNotices();
+
         // Raw AL status byte of a slave (low nibble = state, bit 4 = error),
         // polled by the bus-owning thread; 0 if unknown.
         uint8_t slaveAlStatus(int index) const;
@@ -435,6 +438,14 @@ namespace kickcat::kickui
         std::atomic<bool> done_{false};
         std::atomic<bool> connected_{false};
         std::atomic<bool> needs_privilege_{false};
+
+        // Any thread: connect worker, bus thread, UI.
+        void notify(Severity severity, std::string text);
+        Mutex               notices_mtx_;
+        std::vector<Notice> notices_;
+        // The cyclic phase starts again on every SAFE-OP request: report its fallbacks once per connection.
+        bool mailbox_check_notified_ = false;
+        bool al_event_notified_      = false;
 
         mutable Mutex             mtx_;
         std::string               status_;
