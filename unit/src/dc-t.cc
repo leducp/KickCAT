@@ -643,23 +643,36 @@ TEST_F(DcRingTest, slaves_behind_a_ring_broken_at_initialization_keep_a_delay_of
 
 TEST(DcWiringTest, enable_dc_rejects_a_slave_entered_through_another_port_than_0)
 {
-    resetMockClock();
-    auto escs = makeSlaves(3);
-    for (auto& esc : escs)
+    for (size_t reversed : {1, 2})  // in the middle of the line, then at its end
     {
-        esc->loadEeprom(minimalEeprom());
-    }
-    EmulatedNetwork net(pointers(escs));
-    net.connect(0, 1, 1, 1);    // the middle slave is cabled the wrong way round
-    net.connect(1, 0, 2, 0);
-    net.setInjection(0, 0);
+        SCOPED_TRACE(reversed);
+        resetMockClock();
+        auto escs = makeSlaves(3);
+        for (auto& esc : escs)
+        {
+            esc->loadEeprom(minimalEeprom());
+        }
+        EmulatedNetwork net(pointers(escs));
+        uint8_t exit_port = 1;
+        for (size_t node = 1; node < escs.size(); ++node)
+        {
+            uint8_t entry_port = 0;
+            if (node == reversed)
+            {
+                entry_port = 1;
+            }
+            net.connect(node - 1, exit_port, node, entry_port);
+            exit_port = static_cast<uint8_t>(1 - entry_port);
+        }
+        net.setInjection(0, 0);
 
-    auto socket = std::make_shared<PhysicalSocket>(net, NIC::NOMINAL);
-    auto link = std::make_shared<Link>(socket, std::make_shared<SocketNull>(), [](){});
-    Bus bus(link);
-    bus.configureWaitLatency(0ns, 0ns);
-    bus.init();
-    EXPECT_THROW(bus.enableDC(1ms, 0ns, 0ns), Error);
+        auto socket = std::make_shared<PhysicalSocket>(net, NIC::NOMINAL);
+        auto link = std::make_shared<Link>(socket, std::make_shared<SocketNull>(), [](){});
+        Bus bus(link);
+        bus.configureWaitLatency(0ns, 0ns);
+        bus.init();
+        EXPECT_THROW(bus.enableDC(1ms, 0ns, 0ns), Error);
+    }
 }
 
 

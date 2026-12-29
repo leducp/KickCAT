@@ -203,6 +203,12 @@ namespace kickcat
     }
 
 
+    bool Link::hasRedundancy() const
+    {
+        return socket_redundancy_->isPresent();
+    }
+
+
     void Link::checkRedundancyNeeded()
     {
         Frame frame;

@@ -51,6 +51,7 @@ namespace kickcat
         void checkRedundancyNeeded() override;
 
         bool isRingClosed() const override { return ring_closed_; }
+        bool hasRedundancy() const override;
 
         void attachEcatEventCallback(enum EcatEvent event, std::function<void()> callback) override;
 

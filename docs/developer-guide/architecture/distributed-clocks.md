@@ -80,9 +80,9 @@ clock offset to each slave. The offset aligns the local clock with the master's
 time, measured from January 1, 2000.
 
 Port 0 of each slave must lead to the master (ESC datasheet section I, 3.7): a slave
-entered through another port makes `enableDC()` throw. On a redundancy ring that is
-already broken, the slaves fed by the redundancy port are entered through another
-port: they keep a delay of 0 and the master logs a warning.
+entered through another port makes `enableDC()` throw. With a redundancy interface,
+the ring may already be broken: the slaves fed by the redundancy port are then entered
+through another port, keep a delay of 0, and the master logs a warning.
 
 **4. Compensate for drift at startup.** The master configures the slave clock
 filters and sends 15,000 drift compensation frames. Each distributes the reference

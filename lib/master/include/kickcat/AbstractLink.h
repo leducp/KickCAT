@@ -86,6 +86,9 @@ namespace kickcat
         ///        the port it was sent from means the ring is open. Links without redundancy support never see a ring.
         virtual bool isRingClosed() const { return false; }
 
+        /// \brief True when the link has a redundancy interface, whatever the state of the ring.
+        virtual bool hasRedundancy() const { return false; }
+
         /// \brief Register a callback to be called when an EtherCAT IRQ event is detected.
         virtual void attachEcatEventCallback(enum EcatEvent event, std::function<void()> callback) = 0;
     };

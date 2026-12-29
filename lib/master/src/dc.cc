@@ -64,6 +64,12 @@ namespace kickcat
         }
         if (measured < slaves_.size())
         {
+            if (not link_->hasRedundancy())
+            {
+                dc_error("Slave %d is not fed through port 0: port 0 must lead to the master (ESC datasheet sec. I 3.7)\n",
+                         slaves_[measured].address);
+                THROW_ERROR("A slave is entered through a port other than 0");
+            }
             dc_warning("Slave %d and the %zu after it are not fed through port 0 (redundancy ring broken, or wiring): "
                        "they keep a delay of 0\n", slaves_[measured].address, slaves_.size() - measured - 1);
         }

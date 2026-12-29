@@ -18,6 +18,7 @@ namespace kickcat
         void open(std::string const& ) override {}
         void setTimeout(nanoseconds ) override {}
         void close() noexcept override {}
+        bool isPresent() const override { return false; }
         int32_t read(void* , int32_t ) override { return 0;}
         int32_t write(void const* , int32_t ) override { return -ENODEV; }
     };
