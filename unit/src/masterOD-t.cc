@@ -421,7 +421,7 @@ TEST(MasterODPopulate, optional_subindices_exist_with_defaults)
     slaves[0].sii.strings = {"", "AD-4242"};  // strings[0] is the reserved empty; index 1 is the first real string
     slaves[0].sii.general.device_order_id = 1;
     slaves[0].sii.general.port_0 = 1;   // MII
-    slaves[0].sii.general.port_1 = 2;   // EBUS
+    slaves[0].sii.general.port_1 = 3;   // EBUS
     slaves[0].sii.general.port_2 = 0;
     slaves[0].sii.general.port_3 = 0;
 
@@ -457,7 +457,7 @@ TEST(MasterODPopulate, optional_subindices_exist_with_defaults)
     auto* coe_pp  = pointData<CoE::Header>(pointData<mailbox::Header>(reply_pp.data()));
     auto* sdo_pp  = pointData<CoE::ServiceData>(coe_pp);
     ASSERT_EQ(CoE::Service::SDO_RESPONSE, coe_pp->service);
-    ASSERT_EQ(uint16_t{0x0021}, *pointData<uint16_t>(sdo_pp)); // port_0=1, port_1=2 → low byte 0x21
+    ASSERT_EQ(uint16_t{0x0031}, *pointData<uint16_t>(sdo_pp)); // port_0=1, port_1=3 → low byte 0x31
 
     // :40 Diag History Object Supported — default false (no slave OD probe yet)
     auto reply_dh = mbx.processRequest(buildSDOUpload(0x8000, 40));
