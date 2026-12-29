@@ -198,7 +198,15 @@ namespace kickcat::gui
             ImGui::SetNextWindowPos(viewport->WorkPos);
             ImGui::SetNextWindowSize(viewport->WorkSize);
 
+            if (has_host_padding_)
+            {
+                ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, host_padding_);
+            }
             ImGui::Begin("##MainWindow", nullptr, host_flags_);
+            if (has_host_padding_)
+            {
+                ImGui::PopStyleVar();
+            }
             render();
             ImGui::End();
 
