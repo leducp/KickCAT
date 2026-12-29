@@ -1,6 +1,8 @@
 #include "kickcat/simulation/SimulatedSlave.h"
 
 #include <algorithm>
+#include <cstdlib>
+#include <cstring>
 #include <numeric>
 #include <optional>
 #include <stdexcept>
@@ -19,6 +21,61 @@
 namespace kickcat::sim
 {
     using json = nlohmann::json;
+
+    std::size_t storageSize(CoE::Entry const& entry)
+    {
+        return std::max<std::size_t>(1, (entry.bitlen + 7) / 8);
+    }
+
+    void saveDefaults(SimulatedSlave& sim)
+    {
+        for (auto const& object : *sim.dictionary)
+        {
+            for (auto const& entry : object.entries)
+            {
+                if (entry.data != nullptr)
+                {
+                    uint8_t const* data = static_cast<uint8_t const*>(entry.data);
+                    sim.od_defaults.insert(sim.od_defaults.end(), data, data + storageSize(entry));
+                }
+            }
+        }
+    }
+
+    void restoreDefaults(SimulatedSlave& sim)
+    {
+        uint8_t const* value = sim.od_defaults.data();
+        for (auto& object : *sim.dictionary)
+        {
+            for (auto& entry : object.entries)
+            {
+                if (entry.data == nullptr)
+                {
+                    continue;
+                }
+                std::size_t const size = storageSize(entry);
+                if (entry.is_mapped)
+                {
+                    entry.data      = std::calloc(1, size);  // was in the process image
+                    entry.is_mapped = false;
+                }
+                std::memcpy(entry.data, value, size);
+                value += size;
+            }
+        }
+    }
+
+    void resetSlave(SimulatedSlave& sim)
+    {
+        sim.esc->powerOnReset();
+        sim.slave->start();
+        std::iota(sim.input.begin(), sim.input.end(), 0);
+        std::fill(sim.output.begin(), sim.output.end(), 0xFF);
+        if (sim.dictionary)
+        {
+            restoreDefaults(sim);
+        }
+    }
 
     void ensureMailbox(SimulatedSlave& sim)
     {
@@ -78,6 +135,7 @@ namespace kickcat::sim
         {
             sim.dictionary = std::make_unique<CoE::Dictionary>(std::move(device.dictionary));
             sim.slave->setDictionary(sim.dictionary.get());
+            saveDefaults(sim);
 
             // A mailboxless terminal (e.g. a digital I/O like EL1004) still gets its OD,
             // but only a device that declares a CoE mailbox is reachable by SDO.

@@ -163,6 +163,19 @@ TEST_F(SlaveTest, start_enters_init_state)
 }
 
 
+TEST_F(SlaveTest, start_goes_back_to_init)
+{
+    goToOP();
+    slave_.start();
+    ASSERT_EQ(State::INIT, slave_.state());
+
+    al_control_ = State::INIT;
+    EXPECT_CALL(esc_, write(reg::AL_STATUS, _, _)).Times(0);
+    slave_.routine();
+    ASSERT_EQ(State::INIT, slave_.state());
+}
+
+
 // --- Routine orchestration ---
 
 TEST_F(SlaveTest, routine_without_mailbox_plays_state_machine)

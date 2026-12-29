@@ -24,6 +24,7 @@ namespace kickcat::sim
         std::unique_ptr<PDO>                                  pdo;
         std::unique_ptr<slave::Slave>                         slave;
         std::unique_ptr<CoE::Dictionary>                      dictionary;  // ESI/coe_xml OD, if any
+        std::vector<uint8_t>                                  od_defaults; // OD values at startup, back to back
         std::unique_ptr<FoE::AbstractStorage>                 foe;         // foe_dir backend, if any
         std::unique_ptr<mailbox::response::Mailbox>           mailbox;     // only if CoE or FoE is served
         std::unique_ptr<mailbox::response::Mailbox>           boot_mailbox;// FoE only, if the SII declares one
@@ -38,6 +39,9 @@ namespace kickcat::sim
     // Build one slave from its JSON config (ESI device or raw eeprom, optional CoE and FoE).
     // Throws std::runtime_error on any failure.
     SimulatedSlave buildSlave(std::string const& config_path);
+
+    // Restart the slave as after a power-on. The EEPROM keeps what the master wrote in it.
+    void resetSlave(SimulatedSlave& sim);
 }
 
 #endif
