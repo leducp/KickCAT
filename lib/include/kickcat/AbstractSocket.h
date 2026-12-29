@@ -21,6 +21,9 @@ namespace kickcat
         virtual void setTimeout(nanoseconds timeout) = 0;
         virtual void close() noexcept = 0;
 
+        /// \return false when the socket stands for an absent interface (SocketNull)
+        virtual bool isPresent() const { return true; }
+
         /// \param  frame       frame where the data will be stored
         /// \param  frame_size  max size of the frame to read
         /// \return Number of bytes read or a negative errno code otherwise
