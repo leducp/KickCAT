@@ -57,16 +57,22 @@ namespace kickcat::kickui
             return m;
         }
 
-        // what() plus the decoded AL status when the failure is an AL error.
-        std::string describeError(std::exception const& e)
+        // what() of the exception being handled, plus the decoded AL status when it is an AL error.
+        // Shall be called from a catch block.
+        std::string describeError()
         {
-            std::string msg = e.what();
-            auto const* al = dynamic_cast<ErrorAL const*>(&e);
-            if (al != nullptr)
+            try
             {
-                msg += std::string("  [AL status: ") + ALStatus_to_string(al->code()) + "]";
+                throw;
             }
-            return msg;
+            catch (ErrorAL const& e)
+            {
+                return std::string(e.what()) + "  [AL status: " + ALStatus_to_string(e.code()) + "]";
+            }
+            catch (std::exception const& e)
+            {
+                return e.what();
+            }
         }
 
         // Read each slave's DL_STATUS port bits and derive the parent/child tree
@@ -1718,9 +1724,9 @@ namespace kickcat::kickui
                             r.seeded    = true;
                         }
                     }
-                    catch (std::exception const& e)
+                    catch (std::exception const&)
                     {
-                        transition_error = "State change failed: " + describeError(e);
+                        transition_error = "State change failed: " + describeError();
                         r.cmd.target_state = r.current_state;  // abandon the request, hold
                     }
                     Event ev;
@@ -1848,10 +1854,10 @@ namespace kickcat::kickui
             }
             catch (std::exception const&) {}
         }
-        catch (std::exception const& e)
+        catch (std::exception const&)
         {
-            notify(Severity::error, "Operation failed: " + describeError(e));
-            set_all_errors("Operation failed: " + describeError(e));
+            notify(Severity::error, "Operation failed: " + describeError());
+            set_all_errors("Operation failed: " + describeError());
         }
 
         for (auto& r : rts)
@@ -1999,10 +2005,10 @@ namespace kickcat::kickui
             bus->requestState(slave, static_cast<State>(state));
             bus->waitForState(slave, static_cast<State>(state), 1500ms, cyclic);  // keeps PDO alive
         }
-        catch (std::exception const& e)
+        catch (std::exception const&)
         {
             error = std::string("State change to ") + toString(static_cast<State>(state))
-                  + " failed: " + describeError(e);
+                  + " failed: " + describeError();
         }
         Event ev;
         ev.kind    = Event::Kind::StateActionResult;
@@ -2622,9 +2628,9 @@ namespace kickcat::kickui
                 }
             }
         }
-        catch (std::exception const& e)
+        catch (std::exception const&)
         {
-            done.message = describeError(e);
+            done.message = describeError();
         }
 
         if (bootstrapped != nullptr)
@@ -2633,10 +2639,10 @@ namespace kickcat::kickui
             {
                 bus_->exitBootstrap(*bootstrapped);
             }
-            catch (std::exception const& e)
+            catch (std::exception const&)
             {
                 // Expected when the device restarts to run a new firmware
-                done.warning = "The slave did not go back to PRE-OP (" + describeError(e) + "), rescan the bus";
+                done.warning = "The slave did not go back to PRE-OP (" + describeError() + "), rescan the bus";
             }
             refreshSlaveStates();
         }
