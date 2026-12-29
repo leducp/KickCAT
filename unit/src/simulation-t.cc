@@ -4,8 +4,12 @@
 #include <string>
 #include <vector>
 
+#include "kickcat/Bus.h"
 #include "kickcat/ESC/EmulatedESC.h"
+#include "kickcat/Link.h"
+#include "kickcat/LoopbackSocket.h"
 #include "kickcat/OS/Filesystem.h"
+#include "kickcat/SocketNull.h"
 #include "kickcat/protocol.h"
 #include "kickcat/simulation/SimulatedSlave.h"
 #include "kickcat/simulation/Topology.h"
@@ -90,4 +94,43 @@ TEST(SimulatedSlave, port_descriptor_follows_esi_physics)
     EXPECT_EQ(portDescriptorFor("YY"),   0x0F);  // ports 0-1 MII
     EXPECT_EQ(portDescriptorFor("YYKK"), 0xAF);  // ports 0-1 MII, ports 2-3 EBUS
     EXPECT_EQ(portDescriptorFor("KK"),   0x0A);  // ports 0-1 EBUS
+}
+
+TEST(SimulatedSlave, reset_restores_the_startup_state)
+{
+    SimulatedSlave sim = buildSlave("ecat402-drive.json");
+    sim.slave->start();
+
+    auto loopback = std::make_shared<LoopbackSocket>(std::vector<EmulatedESC*>{sim.esc.get()},
+                                                     [&]() { sim.slave->routine(); });
+    auto link = std::make_shared<Link>(loopback, std::make_shared<SocketNull>(), [](){});
+    std::vector<uint8_t> iomap(PDO_MAX_SIZE);
+    auto goToSafeOp = [&](Bus& bus)
+    {
+        bus.init(0ms);
+        bus.createMapping(iomap.data(), iomap.size());
+        bus.requestState(State::SAFE_OP);
+        bus.waitForState(State::SAFE_OP, 1s);
+    };
+
+    CoE::Entry* assignment   = std::get<1>(CoE::findObject(*sim.dictionary, 0x1C12, 1));
+    CoE::Entry* control_word = std::get<1>(CoE::findObject(*sim.dictionary, 0x6040, 0));
+    uint16_t const default_assignment = *static_cast<uint16_t*>(assignment->data);
+    ASSERT_NE(0x1601, default_assignment);
+    *static_cast<uint16_t*>(assignment->data) = 0x1601;
+
+    Bus bus(link);
+    goToSafeOp(bus);
+    ASSERT_TRUE(control_word->is_mapped);
+    *static_cast<uint16_t*>(control_word->data) = 0x000F;
+
+    resetSlave(sim);
+    EXPECT_EQ(State::INIT, sim.slave->state());
+    EXPECT_EQ(default_assignment, *static_cast<uint16_t*>(assignment->data));
+    EXPECT_FALSE(control_word->is_mapped);
+    EXPECT_EQ(0, *static_cast<uint16_t*>(control_word->data));
+
+    Bus next(link);
+    goToSafeOp(next);
+    EXPECT_EQ(State::SAFE_OP, sim.slave->state());
 }

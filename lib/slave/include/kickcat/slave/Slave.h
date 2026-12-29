@@ -27,6 +27,7 @@ namespace kickcat::slave
         // here (a mailboxless terminal has one too); it must outlive the slave.
         void setDictionary(CoE::Dictionary* dictionary);
 
+        // Enter INIT, whatever the current state: also restarts the slave after a reset of its ESC.
         void start();
         void routine();
         State state();

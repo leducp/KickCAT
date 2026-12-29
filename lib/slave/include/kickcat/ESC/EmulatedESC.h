@@ -38,9 +38,8 @@ namespace kickcat
 
         // ECAT reset (0x0040): true once the master wrote the 'R', 'E', 'S' sequence. The ESC
         // does not reset itself: the host owns the slave stack bound to it, so it performs
-        // the reset (powerOnReset() plus a stack restart) and then clears the request.
+        // the reset: powerOnReset(), which clears the request, then Slave::start().
         bool resetRequested() const                   { return reset_requested_; }
-        void clearResetRequest()                      { reset_requested_ = false; }
 
         // Registers back to their power-on values, then the EEPROM is reloaded. Kept: the
         // ESC information registers (0x0000-0x000F, possibly customized by the host), the

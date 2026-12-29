@@ -89,7 +89,7 @@ namespace kickcat
         // Datasheet sec2 2.6: 'R' (0x52), 'E' (0x45), 'S' (0x53) written in three consecutive
         // frames; any other value restarts the sequence. Reading 0x0040 returns the progress.
         uint8_t const c = static_cast<uint8_t const*>(data)[reg::ESC_RESET_ECAT - offset];
-        if (c == 'R')
+        if ((c == 'R') and (reset_step_ == 0))
         {
             reset_step_ = 1;
         }

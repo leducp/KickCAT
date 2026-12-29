@@ -52,6 +52,8 @@ namespace kickcat::ESM
 
     void StateMachine::start()
     {
+        current_state_ = states_[0];
+        status_        = Context::build(current_state_->id());
         current_state_->onEntry(status_, status_);
     }
 

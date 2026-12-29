@@ -158,6 +158,10 @@ namespace
 
             for (auto& sim_slave : slaves)
             {
+                if (sim_slave.esc->resetRequested())
+                {
+                    sim::resetSlave(sim_slave);
+                }
                 sim_slave.slave->routine();
                 if (sim_slave.slave->state() == State::SAFE_OP)
                 {

@@ -988,9 +988,6 @@ TEST(EmulatedESC, ecat_reset_sequence_requests_reset)
     writeResetEcat(esc, 'S');
     ASSERT_EQ(resetEcatProgress(esc), 0);
     ASSERT_TRUE(esc.resetRequested());
-
-    esc.clearResetRequest();
-    ASSERT_FALSE(esc.resetRequested());
 }
 
 TEST(EmulatedESC, ecat_reset_sequence_restarts_on_unexpected_byte)
@@ -1002,6 +999,12 @@ TEST(EmulatedESC, ecat_reset_sequence_restarts_on_unexpected_byte)
     ASSERT_EQ(resetEcatProgress(esc), 0);
     writeResetEcat(esc, 'E');
     writeResetEcat(esc, 'S');
+    ASSERT_FALSE(esc.resetRequested());
+
+    for (uint8_t c : {'R', 'R', 'E', 'S'})  // the second 'R' cancels the sequence
+    {
+        writeResetEcat(esc, c);
+    }
     ASSERT_FALSE(esc.resetRequested());
 
     // The sequence is an ECAT feature: PDI writes do not count.
