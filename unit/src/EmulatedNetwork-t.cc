@@ -802,6 +802,14 @@ TEST(EmulatedNetwork, master_cable_cut_loops_the_ring_back_at_the_slave)
     EXPECT_EQ((std::vector<size_t>{0, 1, 2}), discoverOrder(net, slaves, false, 3));
 }
 
+TEST(EmulatedNetwork, master_cable_without_redundancy_port_is_ignored)
+{
+    auto slaves = makeSlaves(2);
+    EmulatedNetwork net(pointers(slaves));
+    net.setMasterLinkState(true, false);
+    EXPECT_EQ((std::vector<size_t>{0, 1}), discoverOrder(net, slaves, false, 2));
+}
+
 TEST(EmulatedNetwork, send_latency_delays_the_receive_times_of_one_port)
 {
     auto slaves = makeSlaves(3);

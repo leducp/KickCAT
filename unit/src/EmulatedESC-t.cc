@@ -1012,6 +1012,25 @@ TEST(EmulatedESC, ecat_reset_sequence_restarts_on_unexpected_byte)
     ASSERT_FALSE(esc.resetRequested());
 }
 
+TEST(EmulatedESC, power_on_reset_drops_the_pending_loop_revert)
+{
+    EmulatedESC esc;
+    for (uint32_t dl_control : {0x00000C00u, 0x00000002u})   // port 1 closed, then a temporary auto setting
+    {
+        uint16_t wkc = 0;
+        DatagramHeader header{Command::BWR, 0, createAddress(0, reg::ESC_DL_CONTROL), sizeof(dl_control), 0, 0, 0, 0};
+        esc.processDatagram(&header, &dl_control, &wkc);
+    }
+    nanoseconds const expiry = esc.loopRevertTime();
+    ASSERT_NE(nanoseconds::max(), expiry);
+
+    esc.powerOnReset();
+    while (since_ecat_epoch() < expiry)
+    {
+    }
+    EXPECT_EQ(0, esc.loopControl());
+}
+
 TEST(EmulatedESC, power_on_reset_restores_registers)
 {
     constexpr uint16_t USER_RAM = 0x0F80;

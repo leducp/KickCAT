@@ -74,6 +74,7 @@ namespace kickcat
         dc_diff_filtered_ = 0;
         reset_step_       = 0;
         reset_requested_  = false;
+        loop_revert_at_   = nanoseconds::max();
         lastLogicalWrite_ = now();
         loadEeprom();
     }

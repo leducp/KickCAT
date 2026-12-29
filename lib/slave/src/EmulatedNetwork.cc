@@ -163,6 +163,10 @@ namespace kickcat
             node = redundancy_node_;
             port = redundancy_port_;
         }
+        if (not isValidInjection(node, port))
+        {
+            return;
+        }
         nodes_[node].ports[port].up = up;
         rebuild();
     }
