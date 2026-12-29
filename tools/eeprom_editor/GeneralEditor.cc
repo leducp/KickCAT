@@ -6,10 +6,11 @@ namespace kickcat::eeprom_editor::general
 {
     constexpr std::array PORT_TYPES =
     {
-        "Not implemented (0)",
-        "Not configured (1)",
-        "EBUS (2)",
-        "MII (3)",
+        "Not used (0)",
+        "MII (1)",
+        "Reserved (2)",
+        "EBUS (3)",
+        "Fast Hot Connect (4)",
     };
 
     bool render(eeprom::SII& sii)
