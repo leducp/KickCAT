@@ -52,6 +52,38 @@ namespace kickcat::kickui
         return r;
     }
 
+    int parentIndex(TopologyInfo const& topo, int node)
+    {
+        for (int i = 0; i < static_cast<int>(topo.nodes.size()); ++i)
+        {
+            if ((i != node) and (topo.nodes[i].address == topo.nodes[node].parent_address))
+            {
+                return i;
+            }
+        }
+        return -1;
+    }
+
+    LinkState linkState(TopologyInfo const& topo, int node)
+    {
+        int end  = node;
+        int port = topo.routing.upstream[node];
+        if (not topo.nodes[node].answers)
+        {
+            end  = parentIndex(topo, node);
+            port = topo.routing.parent_port[node];
+        }
+        if ((end < 0) or not topo.nodes[end].answers)
+        {
+            return LinkState::unknown;
+        }
+        if ((port >= 0) and topo.nodes[end].port_com[port])
+        {
+            return LinkState::up;
+        }
+        return LinkState::down;
+    }
+
     ImVec4 TopologyView::slaveStateColor(int slave_index) const
     {
         return esmColor(session_->slaveAlStatus(slave_index), bus_lost_);
@@ -77,7 +109,7 @@ namespace kickcat::kickui
         for (int i = 0; i < static_cast<int>(IM_ARRAYSIZE(items)); ++i)
         {
             if (i > 0) { ImGui::SameLine(0.0f, 12.0f); }
-            ImGui::TextColored(items[i].color, "\xe2\x97\x8f");   // filled circle
+            dot(ImGui::ColorConvertFloat4ToU32(items[i].color));
             ImGui::SameLine(0.0f, 4.0f);
             ImGui::TextUnformatted(items[i].label);
         }
@@ -87,6 +119,11 @@ namespace kickcat::kickui
     // green "up" = physical link + communicating, "loop" = open/looped back.
     void TopologyView::renderPortChips(TopologyNode const& node)
     {
+        if (not node.answers)
+        {
+            ImGui::TextDisabled("no answer");
+            return;
+        }
         for (int p = 0; p < 4; ++p)
         {
             if (p > 0) { ImGui::SameLine(); }
@@ -169,14 +206,14 @@ namespace kickcat::kickui
 
     // A bus diagram drawn like the physical layer: each ESC is a square with
     // its four ports on the faces (0 top, 1 bottom, 2 left, 3 right) and cables
-    // run port-to-port. The port mapping comes from computePortRouting().
+    // run port-to-port. The port mapping comes from topo.routing.
     void TopologyView::renderGraph(TopologyInfo const& topo,
                                    std::unordered_map<uint16_t, std::vector<int>> const& children_of,
                                    std::vector<int> const& roots)
     {
         int const N = static_cast<int>(topo.nodes.size());
 
-        PortRouting routing = computePortRouting(topo);
+        PortRouting const& routing = topo.routing;
         auto upstream = [&](int i) -> int
         {
             if (routing.upstream[i] < 0) { return 0; }   // no com port: draw from port 0
@@ -257,12 +294,16 @@ namespace kickcat::kickui
         float master_col = (n_cols - 1.0f) * 0.5f;
         ImVec2 master_tl = boxTL(master_col, 0);
 
-        // Cables first, so boxes paint over the endpoints. A cable is red when
-        // the child's upstream port is not communicating (broken / redundant).
+        // Cables first, so boxes paint over the endpoints. Red = no link,
+        // grey = not known.
         auto cableColor = [&](int child) -> ImU32
         {
-            if (topo.nodes[child].port_com[upstream(child)]) { return ImGui::GetColorU32(ImVec4(0.45f, 0.72f, 0.55f, 1.0f)); }
-            return ImGui::GetColorU32(COLOR_RED);
+            switch (linkState(topo, child))
+            {
+                case LinkState::up:   { return ImGui::GetColorU32(ImVec4(0.45f, 0.72f, 0.55f, 1.0f)); }
+                case LinkState::down: { return ImGui::GetColorU32(COLOR_RED); }
+                default:              { return ImGui::GetColorU32(ImVec4(0.48f, 0.48f, 0.54f, 1.0f)); }
+            }
         };
         // Collect each cable's polyline + its SIM slave endpoints so a right-click
         // can hit-test it and break/heal the wire. Master end = -1 (the tap link is
@@ -303,7 +344,7 @@ namespace kickcat::kickui
             ImVec2 ms{master_tl.x + BOX * 0.5f, master_tl.y + BOX + 14.0f};
             drawCable(mf, ms, portStub(rtl, up), portPt(rtl, up), cableColor(r));
             cables.push_back(Cable{-1, label(topo.nodes[r].index), {mf, ms, portStub(rtl, up), portPt(rtl, up)}});
-            if (not topo.nodes[r].port_com[up]) { markBreak(ms, portStub(rtl, up)); }
+            if (linkState(topo, r) == LinkState::down) { markBreak(ms, portStub(rtl, up)); }
         }
         for (int i = 0; i < N; ++i)
         {
@@ -317,7 +358,7 @@ namespace kickcat::kickui
                 int cp = upstream(child);
                 int sa = label(topo.nodes[i].index);
                 int sb = label(topo.nodes[child].index);
-                bool down = (not topo.nodes[child].port_com[cp]) or linkBroken(sa, sb);
+                bool down = (linkState(topo, child) == LinkState::down) or linkBroken(sa, sb);
                 ImU32 c = cableColor(child);
                 if (linkBroken(sa, sb))
                 {
@@ -352,7 +393,7 @@ namespace kickcat::kickui
             if (ImGui::BeginPopupContextItem("##esm"))
             {
                 session_->select(n.index);
-                ImGui::TextDisabled("S%d \xe2\x86\x92 state", label(n.index));
+                ImGui::TextDisabled("S%d state", label(n.index));
                 ImGui::Separator();
                 auto& devs = session_->devices();
                 if ((n.index >= 0) and (n.index < static_cast<int>(devs.size())))
@@ -469,7 +510,7 @@ namespace kickcat::kickui
             }
             else
             {
-                ImGui::TextDisabled("Link S%d \xe2\x80\x94 S%d", link_ctx_a_, link_ctx_b_);
+                ImGui::TextDisabled("Link S%d - S%d", link_ctx_a_, link_ctx_b_);
                 ImGui::Separator();
                 if (linkBroken(link_ctx_a_, link_ctx_b_))
                 {
@@ -523,7 +564,7 @@ namespace kickcat::kickui
 
         out += "\n== Discovered (master POV) ==\n";
         int const N = static_cast<int>(topo.nodes.size());
-        PortRouting routing = computePortRouting(topo);
+        PortRouting const& routing = topo.routing;
         std::unordered_map<uint16_t, int> addr_to_index;   // for labelling the parent by its S#
         for (int i = 0; i < N; ++i)
         {
@@ -592,7 +633,7 @@ namespace kickcat::kickui
             exportText(topo);
         }
         ImGui::SameLine();
-        ImGui::TextDisabled("master POV \xe2\x80\x94 DL_STATUS port links");
+        ImGui::TextDisabled("master view, from the DL status port links");
         if (not export_msg_.empty())
         {
             ImGui::TextDisabled("%s", export_msg_.c_str());
@@ -603,18 +644,15 @@ namespace kickcat::kickui
             renderRedundancyStatus(session.redundancyActive());
         }
 
-        // Where it broke: a red cable in the graph below is a link whose child
-        // does not communicate on its entry port. List them (and any sim-injected
-        // breaks) so the location is explicit, not just visual.
-        PortRouting routing = computePortRouting(topo);
-        std::string broken;
+        // List the silent slaves (and any sim-injected breaks) so the location
+        // is explicit, not just visual.
+        std::string silent;
         for (int i = 0; i < static_cast<int>(topo.nodes.size()); ++i)
         {
-            // Discovered but no communicating port = isolated/break.
-            if ((routing.upstream[i] < 0) and (topo.nodes[i].index >= 0))
+            if (not topo.nodes[i].answers)
             {
-                if (not broken.empty()) { broken += ", "; }
-                broken += "S" + std::to_string(label(topo.nodes[i].index));
+                if (not silent.empty()) { silent += ", "; }
+                silent += "S" + std::to_string(label(topo.nodes[i].index));
             }
         }
         if ((sim.broken_links != nullptr) and (not sim.broken_links->empty()))
@@ -623,13 +661,13 @@ namespace kickcat::kickui
             for (auto const& pr : *sim.broken_links)
             {
                 if (not inj.empty()) { inj += ", "; }
-                inj += "S" + std::to_string(pr.first) + "\xe2\x80\x94S" + std::to_string(pr.second);
+                inj += "S" + std::to_string(pr.first) + "-S" + std::to_string(pr.second);
             }
             ImGui::TextColored(COLOR_RED, "Broken link(s): %s", inj.c_str());
         }
-        if (not broken.empty())
+        if (not silent.empty())
         {
-            ImGui::TextColored(COLOR_RED, "No link on: %s  (break upstream \xe2\x80\x94 see red cable below)", broken.c_str());
+            ImGui::TextColored(COLOR_RED, "No answer from: %s", silent.c_str());
         }
 
         if (topo.nodes.empty())

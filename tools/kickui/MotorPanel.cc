@@ -19,9 +19,9 @@ namespace kickcat::kickui
         namespace ctrl   = CoE::CiA::DS402::control;
         namespace status = CoE::CiA::DS402::status;
 
-        char const* const MODE_LABELS[] = {"CSP — cyclic position",
-                                            "CSV — cyclic velocity",
-                                            "CST — cyclic torque"};
+        char const* const MODE_LABELS[] = {"CSP: cyclic position",
+                                            "CSV: cyclic velocity",
+                                            "CST: cyclic torque"};
         ctrl::ControlMode const MODE_VALUES[] = {ctrl::POSITION_CYCLIC,
                                                  ctrl::VELOCITY_CYCLIC,
                                                  ctrl::TORQUE_CYCLIC};
@@ -61,18 +61,20 @@ namespace kickcat::kickui
     {
         bool operating_this = device.isOperating();
 
-        // Units stay visible always; while operating they are applied live (they
-        // are just conversion factors). Guard against non-positive values, which
-        // the Drive rejects.
-        ImGui::SeparatorText("Units");
+        // While operating, units are applied live.
+        // Guard against non-positive values, which the Drive rejects.
         bool changed = false;
-        changed |= ImGui::InputFloat("Encoder ticks / rev", &ticks_per_rev_);
-        changed |= ImGui::InputFloat("Gear ratio",          &gear_ratio_);
-        changed |= ImGui::InputFloat("Rated torque (Nm)",   &rated_torque_);
         bool units_ok = (ticks_per_rev_ > 0.0f) and (gear_ratio_ > 0.0f) and (rated_torque_ > 0.0f);
+        if (advanced("units", "Units") or not units_ok)
+        {
+            changed |= ImGui::InputFloat("Encoder ticks / rev", &ticks_per_rev_);
+            changed |= ImGui::InputFloat("Gear ratio",          &gear_ratio_);
+            changed |= ImGui::InputFloat("Rated torque (Nm)",   &rated_torque_);
+            units_ok = (ticks_per_rev_ > 0.0f) and (gear_ratio_ > 0.0f) and (rated_torque_ > 0.0f);
+        }
         if (not units_ok)
         {
-            ImGui::TextColored(COLOR_RED, "units must be > 0");
+            ImGui::TextColored(COLOR_RED, "Units must be > 0.");
         }
         else if (changed and operating_this)
         {
@@ -217,7 +219,7 @@ namespace kickcat::kickui
         if (device.isConfigured())
         {
             ImGui::SameLine();
-            ImGui::TextColored(COLOR_GREEN, "included \xe2\x80\x94 Apply mapping to operate");
+            ImGui::TextColored(COLOR_GREEN, "Included: Apply mapping to operate");
             ImGui::SameLine();
             ImGui::BeginDisabled(session.isOperatingAny());
             if (ImGui::Button("Remove")) { device.unconfigureSlave(); applied_ = false; }
@@ -258,23 +260,23 @@ namespace kickcat::kickui
         uint16_t sw = fb.status_word;
         if (fb.faulted)
         {
-            ImGui::TextColored(COLOR_RED, "\xe2\x97\x8f FAULT");
+            ImGui::TextColored(COLOR_RED, "FAULT");
         }
         else if (sw & status::masks::OPERATION_ENABLE)
         {
-            ImGui::TextColored(COLOR_GREEN, "\xe2\x97\x8f OPERATION ENABLED");
+            ImGui::TextColored(COLOR_GREEN, "OPERATION ENABLED");
         }
         else if (sw & status::masks::SWITCHED_ON)
         {
-            ImGui::TextColored(COLOR_YELLOW, "\xe2\x97\x8f switched on");
+            ImGui::TextColored(COLOR_YELLOW, "Switched on");
         }
         else if (sw & status::masks::READY_TO_SWITCH_ON)
         {
-            ImGui::TextColored(COLOR_YELLOW, "\xe2\x97\x8f ready to switch on");
+            ImGui::TextColored(COLOR_YELLOW, "Ready to switch on");
         }
         else
         {
-            ImGui::TextDisabled("\xe2\x97\x8f switch-on disabled");
+            ImGui::TextDisabled("Switch-on disabled");
         }
         ImGui::SameLine();
         ImGui::TextDisabled("status 0x%04X  ctrl 0x%04X  err 0x%04X", sw, fb.control_word, fb.error_code);
@@ -284,7 +286,7 @@ namespace kickcat::kickui
         // height either way so the controls below don't jump when it appears.
         if (not fb.operational)
         {
-            ImGui::TextColored(COLOR_YELLOW, "Not OPERATIONAL \xe2\x80\x94 set the device to OP (strip above) to enable.");
+            ImGui::TextColored(COLOR_YELLOW, "Not OPERATIONAL: set the slave to OP (state switch above) to enable.");
         }
         else
         {
@@ -322,7 +324,7 @@ namespace kickcat::kickui
         }
         ImGui::SameLine();
         ImGui::PushStyleColor(ImGuiCol_Button, ImVec4(0.6f, 0.1f, 0.12f, 1.0f));
-        if (ImGui::Button("\xe2\x96\xa0 STOP"))
+        if (ImGui::Button("STOP"))
         {
             // Emergency: de-energize and neutralize the setpoint as ONE coherent
             // command so the RT loop never sees a half-applied stop.
@@ -457,13 +459,13 @@ namespace kickcat::kickui
                 ImGui::SameLine();
                 ImGui::TextDisabled("%s", unit);
                 ImGui::SetNextItemWidth(px(120.0f));
-                ImGui::InputFloat("jog ramp (/s\xc2\xb2)", &jog_accel_);
+                ImGui::InputFloat("jog ramp (/s^2)", &jog_accel_);
                 if (jog_accel_ < 0.0f) { jog_accel_ = 0.0f; }
 
-                ImGui::Button("\xe2\x97\x80 jog \xe2\x88\x92");
+                ImGui::Button("< jog -");
                 bool minus = ImGui::IsItemActive();
                 ImGui::SameLine();
-                ImGui::Button("jog + \xe2\x96\xb6");
+                ImGui::Button("jog + >");
                 bool plus = ImGui::IsItemActive();
 
                 // Trapezoid: accelerate the commanded rate toward +/-jog_rate while
@@ -518,7 +520,7 @@ namespace kickcat::kickui
                 // Play/Pause: the generator only advances while playing AND the drive
                 // is enabled -- pausing (or a disable) holds position so the waveform
                 // doesn't run continuously or jump on resume.
-                char const* play_label = "\xe2\x96\xb6 Play";
+                char const* play_label = "Play";
                 if (gen_running_) { play_label = "Pause"; }
                 ImGui::BeginDisabled(not fb.enabled);   // the generator only runs once enabled
                 if (ImGui::Button(play_label)) { gen_running_ = not gen_running_; }
@@ -590,7 +592,7 @@ namespace kickcat::kickui
             std::snprintf(si,  sizeof(si),  "%.4f Nm", fb.actual_torque);
             row("torque", raw, si);
             std::snprintf(si,  sizeof(si),  "%.4f %s", fb.target, unit);
-            row("target", "\xe2\x80\x94", si);
+            row("target", "-", si);
             ImGui::EndTable();
         }
     }
