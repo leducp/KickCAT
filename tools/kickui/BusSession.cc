@@ -1306,10 +1306,48 @@ namespace kickcat::kickui
 
             uint64_t jitter_rng = 0x9e3779b97f4a7c15ull ^ static_cast<uint64_t>(cycle_ms);  // xorshift64 state
 
+            // Apply one queued motor/units command to its DriveRuntime (latest-wins).
+            auto apply_motor = [&](SdoCommand const& c)
+            {
+                for (auto& r : rts)
+                {
+                    if (r.control->slave_index_ != c.slave_index) { continue; }
+                    if (c.kind == SdoCommand::Kind::Motor)
+                    {
+                        r.cmd = c.motor;
+                    }
+                    else  // MotorUnits
+                    {
+                        r.pending_units = c.motor_units;
+                        r.units_dirty   = true;
+                    }
+                    break;
+                }
+            };
+
+            // Every cycle, even while an OD scan or a transfer holds the loop: a stop must not wait for its end.
+            auto apply_queued_motors = [&]
+            {
+                LockGuard lock(sdo_mtx_);
+                for (auto it = sdo_queue_.begin(); it != sdo_queue_.end();)
+                {
+                    if ((it->kind == SdoCommand::Kind::Motor) or (it->kind == SdoCommand::Kind::MotorUnits))
+                    {
+                        apply_motor(*it);
+                        it = sdo_queue_.erase(it);
+                    }
+                    else
+                    {
+                        ++it;
+                    }
+                }
+            };
+
             // One full cyclic tick: compute + apply each drive's setpoint, exchange
             // all PDOs together, advance one mailbox step, publish per-drive feedback.
             auto rt_cyclic = [&]
             {
+                apply_queued_motors();
                 // Phase-lock the RT cadence to the DC reference captured by the previous cycle's
                 // drift datagram. No-op until a valid reference exists; the timer remembers its own
                 // overrun, so a late wake rejects its own suspect sample.
@@ -1563,44 +1601,6 @@ namespace kickcat::kickui
                     dc_phase_peak_ns_.store(peak);
                 }
             };
-
-            // Apply one queued motor/units command to its DriveRuntime (latest-wins).
-            auto apply_motor = [&](SdoCommand const& c)
-            {
-                for (auto& r : rts)
-                {
-                    if (r.control->slave_index_ != c.slave_index) { continue; }
-                    if (c.kind == SdoCommand::Kind::Motor)
-                    {
-                        r.cmd = c.motor;
-                    }
-                    else  // MotorUnits
-                    {
-                        r.pending_units = c.motor_units;
-                        r.units_dirty   = true;
-                    }
-                    break;
-                }
-            };
-
-            // Seed pass: drain any motor/units commands already queued (e.g. from
-            // configure or pre-operate edits) into the runtimes; keep blocking ones.
-            {
-                LockGuard lock(sdo_mtx_);
-                std::deque<SdoCommand> keep;
-                for (auto& c : sdo_queue_)
-                {
-                    if ((c.kind == SdoCommand::Kind::Motor) or (c.kind == SdoCommand::Kind::MotorUnits))
-                    {
-                        apply_motor(c);
-                    }
-                    else
-                    {
-                        keep.push_back(std::move(c));
-                    }
-                }
-                sdo_queue_.swap(keep);
-            }
 
             // Warm up the FMMU mailbox-status bits before the loop services any
             // mailbox transfer: the can_read/can_write flags are read from the LRD

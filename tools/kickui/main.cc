@@ -2114,7 +2114,15 @@ namespace kickcat::kickui
                     }
                     row("Profile");
                     ImGui::SetNextItemWidth(px(180.0f));
-                    if (ImGui::Combo("##profile", &current_profile, labels.data(), static_cast<int>(labels.size())))
+                    char const* locked = nullptr;
+                    if (session_.isOperatingAny() or bus_pending_)
+                    {
+                        locked = "Set the bus to PRE-OP first: the running mapping uses this profile";
+                    }
+                    beginGreyed(locked);
+                    bool const changed = ImGui::Combo("##profile", &current_profile, labels.data(), static_cast<int>(labels.size()));
+                    endGreyed(locked);
+                    if (changed)
                     {
                         if (current_profile == 0)
                         {
@@ -2125,7 +2133,7 @@ namespace kickcat::kickui
                             slave->forceProfile(profiles[current_profile - 1].profile);
                         }
                         // An included slave carries the config of its old profile: include it again.
-                        if (slave->isConfigured() and not session_.isOperatingAny())
+                        if (slave->isConfigured())
                         {
                             slave->unconfigureSlave();
                             if (slave->isMotor())

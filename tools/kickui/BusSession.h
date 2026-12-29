@@ -331,7 +331,7 @@ namespace kickcat::kickui
 
         // --- FoE file transfer ---
         // Idle phase only: a long transfer would hold the cyclic loop's single
-        // blocking-command slot and starve the motor commands.
+        // blocking-command slot.
         bool foeAvailable() const { return connected_ and (not rt_running_); }
         // bootstrap: run the transfer in the Bootstrap state (firmware update), then go back to PRE-OP.
         void readFoE(int slave_index, std::string name, uint32_t password, bool bootstrap);
