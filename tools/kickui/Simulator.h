@@ -11,12 +11,16 @@
 
 namespace kickcat::kickui
 {
-    // One row of the sim-scene editor: the slave's config file + its parent in
-    // the tree (-1 = master/root; else an EARLIER slave index, keeping it acyclic).
+    // One slave of the simulated bus: its config file and how it is wired. The tree
+    // must stay acyclic; validate() says why when it is not.
     struct SimSlave
     {
-        char config[256] = "simulation/slave_configs/ecat402-drive.json";
-        int  parent      = -1;
+        char  config[256] = "simulation/slave_configs/ecat402-drive.json";
+        int   parent      = -1;   // -1 = plugged into the master
+        int   parent_port = -1;   // port of the parent it hangs off; -1 = the next free one
+        int   entry_port  = 0;    // its port the cable from the parent enters: 0 (IN) on a normal bus
+        float x           = -1.0f;  // editor position, unscaled; negative = laid out automatically
+        float y           = -1.0f;
     };
 
     // The simulator editor scene: slave rows + ring flag, scene persistence, the
@@ -27,9 +31,21 @@ namespace kickcat::kickui
         std::vector<SimSlave> slaves{SimSlave{}};
         bool redundancy = false;   // ring: -r + redundancy_injection
 
-        // Per-slave downstream port on its parent; -1 for the root or when the
-        // parent has no free port left (more than 3 children).
+        // Per-slave port on its parent: the explicit one, else the next free one in
+        // processing order. -1 for a root, or when the parent has no port left.
         std::vector<int> assignedPorts() const;
+
+        // Empty when the wiring can be simulated, else why not.
+        std::string validate() const;
+
+        // Write down the port every slave hangs off, so editing one slave never moves another's cable.
+        void freezePorts();
+
+        // The node's first port free for a new child (not its entry, not a child's), -1 if none.
+        int freePort(int node) const;
+
+        // True when 'node' sits in the branch below 'ancestor' (or is it).
+        bool isInBranch(int node, int ancestor) const;
 
         // Save/load the editor scene as a small text file, so a topology is easy
         // to reproduce and share. Return false (and set message) on failure.
