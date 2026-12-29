@@ -51,8 +51,8 @@ namespace kickcat::kickui
     {
         if (not device.isOperating())
         {
-            ImGui::TextDisabled("Include this slave and Apply mapping, then bring it to\n"
-                                "SAFE-OP/OP to see its process data.");
+            ImGui::TextDisabled("Include this slave in the mapping and set the bus to\n"
+                                "SAFE-OP or OP to see its process data.");
             return;
         }
         // Process-image bytes come from the published snapshot, not the live

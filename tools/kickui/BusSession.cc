@@ -958,7 +958,7 @@ namespace kickcat::kickui
         }
     }
 
-    void BusSession::applyMapping()
+    void BusSession::applyMapping(State target)
     {
         // PRE-OP -> map every configured slave ONCE and run the cyclic phase
         // continuously. Per-slave state changes after this never rebuild.
@@ -973,7 +973,17 @@ namespace kickcat::kickui
         }
         if (any)
         {
+            // A Motor command replaces the whole runtime command: the UI mirror must carry the
+            // same target, or the next Enable would pull the slave back to the old one.
+            {
+                LockGuard lock(controls_mtx_);
+                for (auto& c : controls_)
+                {
+                    c->cmd_.target_state = static_cast<int>(target);
+                }
+            }
             // Ask the bus thread to leave the idle phase and enter rtLoop().
+            operate_target_    = static_cast<int>(target);
             operate_requested_ = true;
             LockGuard lock(sdo_mtx_);
             sdo_cv_.signal();
@@ -1181,10 +1191,9 @@ namespace kickcat::kickui
                 // defaults); live UI changes then arrive via the command queue.
                 r.cmd.mode         = static_cast<int>(r.config.mode);
                 r.cmd.source       = static_cast<int>(SetpointSource::Manual);
-                // A DS402 drive stops at SAFE-OP for its enable sequencer; a generic
-                // slave has none, so drive it straight to OP. Per-slave buttons override.
-                if (r.is_drive) { r.cmd.target_state = static_cast<int>(State::SAFE_OP);     }
-                else            { r.cmd.target_state = static_cast<int>(State::OPERATIONAL); }
+                // Every configured slave starts toward the state the bus was asked for (a drive
+                // still needs an explicit Enable to move); per-slave buttons override later.
+                r.cmd.target_state = operate_target_;
                 if (r.is_drive)
                 {
                     r.drive = std::make_unique<Drive>(*bus, slave);
@@ -1297,10 +1306,48 @@ namespace kickcat::kickui
 
             uint64_t jitter_rng = 0x9e3779b97f4a7c15ull ^ static_cast<uint64_t>(cycle_ms);  // xorshift64 state
 
+            // Apply one queued motor/units command to its DriveRuntime (latest-wins).
+            auto apply_motor = [&](SdoCommand const& c)
+            {
+                for (auto& r : rts)
+                {
+                    if (r.control->slave_index_ != c.slave_index) { continue; }
+                    if (c.kind == SdoCommand::Kind::Motor)
+                    {
+                        r.cmd = c.motor;
+                    }
+                    else  // MotorUnits
+                    {
+                        r.pending_units = c.motor_units;
+                        r.units_dirty   = true;
+                    }
+                    break;
+                }
+            };
+
+            // Every cycle, even while an OD scan or a transfer holds the loop: a stop must not wait for its end.
+            auto apply_queued_motors = [&]
+            {
+                LockGuard lock(sdo_mtx_);
+                for (auto it = sdo_queue_.begin(); it != sdo_queue_.end();)
+                {
+                    if ((it->kind == SdoCommand::Kind::Motor) or (it->kind == SdoCommand::Kind::MotorUnits))
+                    {
+                        apply_motor(*it);
+                        it = sdo_queue_.erase(it);
+                    }
+                    else
+                    {
+                        ++it;
+                    }
+                }
+            };
+
             // One full cyclic tick: compute + apply each drive's setpoint, exchange
             // all PDOs together, advance one mailbox step, publish per-drive feedback.
             auto rt_cyclic = [&]
             {
+                apply_queued_motors();
                 // Phase-lock the RT cadence to the DC reference captured by the previous cycle's
                 // drift datagram. No-op until a valid reference exists; the timer remembers its own
                 // overrun, so a late wake rejects its own suspect sample.
@@ -1554,44 +1601,6 @@ namespace kickcat::kickui
                     dc_phase_peak_ns_.store(peak);
                 }
             };
-
-            // Apply one queued motor/units command to its DriveRuntime (latest-wins).
-            auto apply_motor = [&](SdoCommand const& c)
-            {
-                for (auto& r : rts)
-                {
-                    if (r.control->slave_index_ != c.slave_index) { continue; }
-                    if (c.kind == SdoCommand::Kind::Motor)
-                    {
-                        r.cmd = c.motor;
-                    }
-                    else  // MotorUnits
-                    {
-                        r.pending_units = c.motor_units;
-                        r.units_dirty   = true;
-                    }
-                    break;
-                }
-            };
-
-            // Seed pass: drain any motor/units commands already queued (e.g. from
-            // configure or pre-operate edits) into the runtimes; keep blocking ones.
-            {
-                LockGuard lock(sdo_mtx_);
-                std::deque<SdoCommand> keep;
-                for (auto& c : sdo_queue_)
-                {
-                    if ((c.kind == SdoCommand::Kind::Motor) or (c.kind == SdoCommand::Kind::MotorUnits))
-                    {
-                        apply_motor(c);
-                    }
-                    else
-                    {
-                        keep.push_back(std::move(c));
-                    }
-                }
-                sdo_queue_.swap(keep);
-            }
 
             // Warm up the FMMU mailbox-status bits before the loop services any
             // mailbox transfer: the can_read/can_write flags are read from the LRD
