@@ -112,6 +112,7 @@ namespace kickcat
 
         void buildLine();
         void rebuild();
+        void setPortLink(size_t node, uint8_t port, bool up);   // counts a lost link in the ESC (0x0310)
         bool isValidInjection(size_t node, uint8_t port) const;
 
         // Physical frame walk from a master injection point. The EtherCAT processing unit
