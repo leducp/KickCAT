@@ -419,6 +419,7 @@ namespace kickcat::kickui
         auto snap = std::make_shared<BusSnapshot>();
 
         snap->redundancy_active = redundancy_active_;
+        snap->bus_silent        = bus_silent_;
         {
             LockGuard lock(mtx_);
             snap->status = status_;
@@ -870,6 +871,7 @@ namespace kickcat::kickui
             slave_states_.clear();
             slave_diag_.clear();
         }
+        bus_silent_ = false;
         // UI-thread-only now (the bus threads were joined above); drop any stale
         // events so they don't repopulate the cleared scan state next frame.
         Event discard;
@@ -1634,6 +1636,14 @@ namespace kickcat::kickui
                 if (diagnose)
                 {
                     collectDiagnostics(diagnosed);
+                    for (auto& r : rts)
+                    {
+                        // It must not start again by itself when it is back.
+                        if ((r.control->slave_index_ == static_cast<int>(diagnosed)) and (slave_diag_[diagnosed].silent >= SILENT_READS))
+                        {
+                            cancel_enable(r);
+                        }
+                    }
                     ++diagnosed;
                 }
 
@@ -2205,7 +2215,7 @@ namespace kickcat::kickui
             }
             catch (std::exception const&)
             {
-                return;   // a dead/garbled bus: keep the last good diagnostics
+                diag_answer_ = DiagAnswer{};   // a dead bus: nobody answers, the last counters stay
             }
             collectDiagnostics(i);
         }
@@ -2284,6 +2294,12 @@ namespace kickcat::kickui
 
         LockGuard lock(state_mtx_);
         SlaveDiag& d = slave_diag_[index];
+        d.silent += 1;
+        if (diag_answer_.linked or diag_answer_.counted)
+        {
+            d.silent = 0;
+        }
+        bus_silent_ = std::all_of(slave_diag_.begin(), slave_diag_.end(), [](SlaveDiag const& s) { return s.silent >= SILENT_READS; });
         d.stats.al_status_code = slave.al_status_code;  // valid when the AL error bit is set
         if (diag_answer_.counted)
         {

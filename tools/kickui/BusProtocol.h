@@ -258,6 +258,7 @@ namespace kickcat::kickui
         bool        redundancy_active = false;
         std::string status;
         std::string error;
+        bool        bus_silent = false;      // no slave answered three reads in a row
         TopologyInfo topology;
         std::vector<SlaveSnapshot> slaves;   // index-aligned with the device list
         DcStats     dc;

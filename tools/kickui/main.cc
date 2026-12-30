@@ -132,6 +132,7 @@ namespace kickcat::kickui
             if (not session_.isConnected())
             {
                 bus_lost_ = false;  // reset across reconnects
+                sim_gone_ = false;
                 resetBusState();
                 dropJitter();
             }
@@ -146,6 +147,8 @@ namespace kickcat::kickui
                     bus_state_ = State::PRE_OP;
                 }
                 was_operating_ = operating;
+                followSlaveStates();
+                detectBusLoss();
             }
 
             // Map discovered (scan-order) slaves back to editor S# so all views
@@ -315,6 +318,28 @@ namespace kickcat::kickui
             return Tone::ok;
         }
 
+        // The slaves can move without the switch: show a state one of them is in.
+        void followSlaveStates()
+        {
+            if (bus_pending_ or bus_lost_ or (slavesWith(AL_STATE_MASK, static_cast<uint8_t>(bus_state_)) > 0))
+            {
+                return;
+            }
+            for (auto const& btn : STATE_BUTTONS)
+            {
+                if (slavesWith(AL_STATE_MASK, static_cast<uint8_t>(btn.state)) > 0)
+                {
+                    bus_state_ = btn.state;
+                }
+            }
+        }
+
+        void detectBusLoss()
+        {
+            auto const snap = session_.snapshot();
+            bus_lost_ = sim_gone_ or (snap and snap->bus_silent);
+        }
+
         std::string busStateText()
         {
             if (bus_lost_)
@@ -426,6 +451,24 @@ namespace kickcat::kickui
             }
         }
 
+        // Why no state can be requested now, null when one can.
+        char const* stateLocked() const
+        {
+            if (not session_.isConnected())
+            {
+                return "Connect to a bus first";
+            }
+            if (bus_lost_)
+            {
+                return "No slave answers: check the cable and the power, then rescan";
+            }
+            if (bus_pending_)
+            {
+                return "The bus is changing state: wait until it finishes";
+            }
+            return nullptr;
+        }
+
         // One switch for the whole bus, following the EtherCAT state machine: the PDO mapping is
         // written on the way from PRE-OP to SAFE-OP, and leaving SAFE-OP downwards stops the loop.
         void busStateSwitch()
@@ -440,16 +483,7 @@ namespace kickcat::kickui
                 {
                     ImGui::SameLine(0.0f, px(2.0f));
                 }
-                char const* reason = nullptr;
-                if (not session_.isConnected())
-                {
-                    reason = "Connect to a bus first";
-                }
-                else if (bus_pending_)
-                {
-                    reason = "The bus is changing state: wait until it finishes";
-                }
-                if (segment(btn.label, session_.isConnected() and (btn.state == bus_state_), stateTip(btn.state), reason))
+                if (segment(btn.label, session_.isConnected() and (btn.state == bus_state_), stateTip(btn.state), stateLocked()))
                 {
                     requestBusState(btn.state);
                 }
@@ -859,6 +893,7 @@ namespace kickcat::kickui
             {
                 device_panels_.clear();
                 resetBusState();
+                dropJitter();
                 session_.rescan();
             }
             if (session_.isConnected())
@@ -1415,7 +1450,7 @@ namespace kickcat::kickui
             sim_avg_history_.clear();
             if (session_.isConnected() and (session_.interfaceName().rfind("tap:", 0) == 0))
             {
-                bus_lost_ = true;
+                sim_gone_ = true;
             }
         }
 
@@ -1757,7 +1792,12 @@ namespace kickcat::kickui
                 ImGui::TableSetColumnIndex(1);
                 ImGui::SetCursorPosY(ImGui::GetCursorPosY() + (height - line - px(2.0f)) / 2.0f);
                 uint8_t al = session_.slaveAlStatus(i);
-                pill(stateLabel(al), esmTone(al, bus_lost_));
+                char const* state = stateLabel(al);
+                if (bus_lost_)
+                {
+                    state = "unknown";
+                }
+                pill(state, esmTone(al, bus_lost_));
 
                 ImGui::PopID();
             }
@@ -1796,7 +1836,7 @@ namespace kickcat::kickui
         void busPage()
         {
             TopologyView::Context const topology{session_, scene_, [this](int i) { return slaveLabel(i); },
-                                                 [this](int i) { session_.select(i); page_ = Page::device; }, bus_lost_, simHooks()};
+                                                 [this](int i) { session_.select(i); page_ = Page::device; }, bus_lost_, stateLocked(), simHooks()};
             heading("Bus topology");
             ImGui::SameLine();
             topo_view_.buttons(topology);
@@ -1806,7 +1846,7 @@ namespace kickcat::kickui
             if (bus_lost_)
             {
                 beginBox(Tone::bad);
-                ImGui::TextUnformatted("Bus communication lost: the slaves stopped answering (simulator stopped or cable down).");
+                ImGui::TextUnformatted("Bus communication lost: the slaves stopped answering (simulator stopped or cable down). Every drive is disabled.");
                 endBox();
             }
 
@@ -1815,7 +1855,7 @@ namespace kickcat::kickui
             uint64_t lost = 0;
             std::array<int, 4> per_state{0, 0, 0, 0};
             int in_boot = 0;
-            if (snap)
+            if (snap and (not bus_lost_))
             {
                 for (SlaveSnapshot const& s : snap->slaves)
                 {
@@ -1850,15 +1890,21 @@ namespace kickcat::kickui
                 ImGui::TableNextColumn();
                 tile("Slaves", std::to_string(slaveCount()).c_str());
                 ImGui::TableNextColumn();
-                tile("In OP", std::to_string(in_op).c_str());
+                std::string op = std::to_string(in_op);
+                std::string error = std::to_string(in_error);
+                if (bus_lost_)
+                {
+                    op    = "-";
+                    error = "-";
+                }
+                tile("In OP", op.c_str());
                 ImGui::TableNextColumn();
-                std::snprintf(value, sizeof(value), "%d", in_error);
                 ImU32 error_ink = color::INK;
                 if (in_error > 0)
                 {
                     error_ink = color::BAD;
                 }
-                tile("In error", value, error_ink);
+                tile("In error", error.c_str(), error_ink);
                 ImGui::TableNextColumn();
                 std::snprintf(value, sizeof(value), "%llu", static_cast<unsigned long long>(lost));
                 ImU32 lost_ink = color::INK;
@@ -2460,7 +2506,7 @@ namespace kickcat::kickui
                 }
                 char tip[64];
                 std::snprintf(tip, sizeof(tip), "Request %s for this slave only", btn.label);
-                if (segment(btn.label, btn.state == current, tip, nullptr))
+                if (segment(btn.label, btn.state == current, tip, stateLocked()))
                 {
                     slave->requestState(static_cast<uint8_t>(btn.state));
                 }
@@ -2585,23 +2631,38 @@ namespace kickcat::kickui
             if (snap and (slave.index < static_cast<int>(snap->slaves.size())))
             {
                 SlaveSnapshot const& s = snap->slaves[slave.index];
+                auto const& nodes = snap->topology.nodes;   // aligned with the slaves
                 for (int port = 0; port < 4; ++port)
                 {
                     row(("Port " + std::to_string(port)).c_str());
-                    if (s.port_com[port])
+                    if ((slave.index >= static_cast<int>(nodes.size())) or (not nodes[slave.index].answers))
+                    {
+                        ImGui::TextDisabled("unknown");
+                    }
+                    else if (s.port_com[port])
                     {
                         ImGui::TextColored(COLOR_GREEN, "up");
+                    }
+                    else if (nodes[slave.index].port_loop[port])
+                    {
+                        ImGui::TextDisabled("loop");
+                        ImGui::SetItemTooltip("Closed: frames turn around here");
                     }
                     else
                     {
                         ImGui::TextDisabled("not linked");
+                    }
+                    ImVec4 ink = vec(color::MUTED);
+                    if ((s.stats.lost_total[port] > 0) or (s.stats.rxerr_total[port] > 0))
+                    {
+                        ink = COLOR_YELLOW;
                     }
                     char counters[64];
                     std::snprintf(counters, sizeof(counters), "lost %llu, rx err %llu", static_cast<unsigned long long>(s.stats.lost_total[port]),
                                   static_cast<unsigned long long>(s.stats.rxerr_total[port]));
                     ImGui::SameLine();
                     alignRight(ImGui::CalcTextSize(counters).x);
-                    muted(counters);
+                    ImGui::TextColored(ink, "%s", counters);
                 }
             }
             endCard();
@@ -2965,7 +3026,8 @@ namespace kickcat::kickui
 
         EventLog     event_log_;
         TopologyView topo_view_;
-        bool         bus_lost_ = false;  // sim died: slaves stale, render greyed
+        bool         bus_lost_ = false;  // nobody answers: slaves stale, render greyed
+        bool         sim_gone_ = false;
 
         // Coherent slave labels: the master discovers slaves in EtherCAT scan
         // (processing) order, which differs from the editor's add order. When we

@@ -35,6 +35,7 @@ namespace kickcat::kickui
             std::function<int(int)>  label;     // scan index to the displayed S#
             std::function<void(int)> open;      // a slave was clicked
             bool                     bus_lost;  // greys the states: stale ones must not look live
+            char const*              locked;    // why no state can be requested, null when one can
             SimHooks                 sim;
         };
 
