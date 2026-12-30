@@ -1159,7 +1159,7 @@ namespace kickcat::kickui
             // Frozen only while the sim is running (you can't reconfigure a live
             // sim). Once stopped, the config is editable again even if a stale
             // session is still up -- launchSimulator() refuses while connected.
-            if (sim_graph_.render(scene_, not running))
+            if (sim_graph_.render(scene_, simHooks()))
             {
                 scene_dirty_ = true;
             }
@@ -1277,34 +1277,6 @@ namespace kickcat::kickui
                 scene_dirty_ = true;
             }
             ImGui::EndDisabled();
-
-            bool ring = scene_.redundant();
-            if (ImGui::Checkbox("Cable redundancy (ring)", &ring))
-            {
-                int const before = scene_.ring_slave;
-                scene_.ring_slave = -1;
-                if (ring)
-                {
-                    scene_.ring_slave = static_cast<int>(scene_.slaves.size()) - 1;
-                    scene_.ring_port  = 1;
-                }
-                std::string const invalid = scene_.validate();
-                if (invalid.empty())
-                {
-                    scene_dirty_ = true;
-                }
-                else
-                {
-                    scene_.ring_slave = before;
-                    sim_scene_ok_  = false;
-                    sim_scene_msg_ = "Redundancy not changed: " + invalid;
-                }
-            }
-            if (ImGui::IsItemHovered())
-            {
-                ImGui::SetTooltip("Close the ring on the tail slave and run a redundant tap pair.\n"
-                                  "Connect via tap:client to use the redundant path too.");
-            }
 
             ImGui::EndDisabled();
 
@@ -1757,19 +1729,27 @@ namespace kickcat::kickui
             endBox();
         }
 
+        SimHooks simHooks()
+        {
+            SimHooks hooks;
+#ifdef __linux__
+            if (sim_proc_.running())
+            {
+                hooks.running         = true;
+                hooks.broken_links    = &sim_proc_.brokenLinks();
+                hooks.set_link_broken = [this](int a, int b, bool broken)
+                {
+                    sim_proc_.setLinkBroken(a, b, broken);
+                };
+            }
+#endif
+            return hooks;
+        }
+
         void busPage()
         {
-            TopologyView::SimHooks hooks;
-#ifdef __linux__
-            hooks.running         = sim_proc_.running();
-            hooks.broken_links    = &sim_proc_.brokenLinks();
-            hooks.set_link_broken = [this](int a, int b, bool broken)
-            {
-                sim_proc_.setLinkBroken(a, b, broken);
-            };
-#endif
             TopologyView::Context const topology{session_, scene_, [this](int i) { return slaveLabel(i); },
-                                                 [this](int i) { session_.select(i); page_ = Page::device; }, bus_lost_, hooks};
+                                                 [this](int i) { session_.select(i); page_ = Page::device; }, bus_lost_, simHooks()};
             heading("Bus topology");
             ImGui::SameLine();
             topo_view_.buttons(topology);
