@@ -1,5 +1,7 @@
 #include "SdoPanel.h"
 
+#include <algorithm>
+#include <cfloat>
 #include <cctype>
 #include <cerrno>
 #include <cstdint>
@@ -181,7 +183,9 @@ namespace kickcat::kickui
             }
             if (t.size == 0)   // raw-hex
             {
-                return bytesFromHex(text);
+                std::vector<uint8_t> const bytes = bytesFromHex(text);
+                ok = not bytes.empty();
+                return bytes;
             }
             if (t.is_real)
             {
@@ -223,161 +227,188 @@ namespace kickcat::kickui
         return device.has_coe;
     }
 
-    void SdoPanel::render(BusSession&, Device& device)
+    void SdoPanel::render(BusSession& session, Device& device)
     {
-        if (not device.sdoAvailable())
+        char const* no_mailbox = nullptr;
+        if ((session.slaveAlStatus(device.index) & AL_STATE_MASK) < State::PRE_OP)
         {
-            ImGui::TextDisabled("Connect to a bus to use SDO.");
-            return;
+            no_mailbox = "Needs the mailbox, which INIT does not have. Set this slave to PRE-OP.";
         }
+        transferCard(device, no_mailbox);
+        dictionaryCard(device, no_mailbox);
+    }
 
+    void SdoPanel::transferCard(Device& device, char const* no_mailbox)
+    {
         auto const& types = writerTypes();
-        CoE::DataTypeInfo const& type = types[type_];
-        bool transfer_busy = (last_ and not last_->done);
+        int const raw = typeIndexFor(CoE::DataType::UNKNOWN);
 
-        // --- read / write ---
-        ImGui::SeparatorText("SDO transfer");
-        ImGui::SetNextItemWidth(px(110.0f));
-        ImGui::InputText("Index", index_buf_, sizeof(index_buf_));
-        ImGui::SameLine();
+        beginCard("##sdo");
+        muted("SDO transfer");
         ImGui::SetNextItemWidth(px(80.0f));
-        ImGui::InputInt("Sub", &subindex_);
-        if (subindex_ < 0)   { subindex_ = 0; }
-        if (subindex_ > 255) { subindex_ = 255; }
-
-        ImGui::SetNextItemWidth(px(160.0f));
-        ImGui::Combo("Access", &access_, ACCESS_LABELS, IM_ARRAYSIZE(ACCESS_LABELS));
+        ImGui::InputText("##index", index_buf_, sizeof(index_buf_));
+        ImGui::SetItemTooltip("Index");
         ImGui::SameLine();
-        ImGui::SetNextItemWidth(px(150.0f));
-        if (ImGui::BeginCombo("Type", typeLabel(type)))
+        ImGui::TextUnformatted(":");
+        ImGui::SameLine();
+        ImGui::SetNextItemWidth(px(44.0f));
+        ImGui::InputInt("##subindex", &subindex_, 0, 0);
+        ImGui::SetItemTooltip("Subindex");
+        subindex_ = std::clamp(subindex_, 0, 255);
+        ImGui::SameLine();
+        ImGui::SetNextItemWidth(px(140.0f));
+        if (ImGui::BeginCombo("##type", typeLabel(types[type_])))
         {
-            for (int i = 0; i < static_cast<int>(types.size()); ++i)
+            for (int i = 0; i <= raw; ++i)
             {
-                bool selected = (i == type_);
-                if (ImGui::Selectable(typeLabel(types[i]), selected))
+                if (ImGui::Selectable(typeLabel(types[i]), i == type_))
                 {
                     type_ = i;
                 }
             }
             ImGui::EndCombo();
         }
+        ImGui::SetItemTooltip("Type of the value");
+        ImGui::SameLine();
+        ImGui::SetNextItemWidth(px(170.0f));
+        ImGui::Combo("##access", &access_, ACCESS_LABELS, IM_ARRAYSIZE(ACCESS_LABELS));
+        ImGui::SetItemTooltip("Partial reads one subindex, complete the whole object at once");
+        ImGui::SameLine();
+        float const buttons = ImGui::CalcTextSize("ReadWrite").x + 4.0f * ImGui::GetStyle().FramePadding.x + 2.0f * ImGui::GetStyle().ItemSpacing.x;
+        ImGui::SetNextItemWidth(std::max(px(100.0f), ImGui::GetContentRegionAvail().x - buttons));
+        char const* example = "value to write";
+        if (type_ == raw)
+        {
+            example = "e.g. 0F 00 7A 60";
+        }
+        ImGui::InputTextWithHint("##value", example, value_buf_, sizeof(value_buf_));
 
-        // Gate submissions while a transfer is pending: the result is single-slot
-        // (last_), so a second click would orphan the in-flight result and queue a
-        // competing mailbox command with no feedback.
-        ImGui::BeginDisabled(transfer_busy);
-        if (ImGui::Button("Read"))
+        // One transfer at a time: the result is single-slot, a second click would orphan the first.
+        char const* reason = no_mailbox;
+        if ((reason == nullptr) and last_ and (not last_->done))
+        {
+            reason = "A transfer is in progress";
+        }
+        ImGui::SameLine();
+        if (button("Read", Look::plain, reason))
         {
             last_type_ = type_;  // freeze the interpretation used for this result
-            last_ = device.readSDO(parseIndex(index_buf_),
-                                    static_cast<uint8_t>(subindex_), access_);
+            write_msg_.clear();
+            last_ = device.readSDO(parseIndex(index_buf_), static_cast<uint8_t>(subindex_), access_);
         }
         ImGui::SameLine();
-        if (ImGui::Button("Write value"))
+        if (button("Write", Look::primary, reason))
         {
-            bool ok = false;
-            std::vector<uint8_t> bytes = bytesFromValue(type, value_buf_, ok);
+            bool ok = true;
+            std::vector<uint8_t> const bytes = bytesFromValue(types[type_], value_buf_, ok);
+            write_msg_ = "Not written: the value does not fit the type.";
             if (ok)
             {
-                last_ = device.writeSDO(parseIndex(index_buf_),
-                                         static_cast<uint8_t>(subindex_), access_, bytes);
                 write_msg_.clear();
-            }
-            else
-            {
-                write_msg_ = "invalid numeric value";
-            }
-        }
-        ImGui::EndDisabled();
-        ImGui::SameLine();
-        ImGui::SetNextItemWidth(-1.0f);
-        ImGui::InputText("##value", value_buf_, sizeof(value_buf_));
-        if (not write_msg_.empty())
-        {
-            ImGui::TextDisabled("%s", write_msg_.c_str());
-        }
-
-        // --- raw "absolute" entry ---
-        ImGui::SeparatorText("Absolute (raw bytes, sent verbatim)");
-        ImGui::SetNextItemWidth(-px(90.0f));
-        ImGui::InputTextWithHint("##raw", "e.g. 0F 00 7A 60", raw_buf_, sizeof(raw_buf_));
-        ImGui::SameLine();
-        ImGui::BeginDisabled(transfer_busy);
-        if (ImGui::Button("Write raw"))
-        {
-            last_ = device.writeSDO(parseIndex(index_buf_),
-                                     static_cast<uint8_t>(subindex_), access_,
-                                     bytesFromHex(raw_buf_));
-        }
-        ImGui::EndDisabled();
-
-        // --- result ---
-        if (last_)
-        {
-            if (not last_->done)
-            {
-                ImGui::TextDisabled("transfer in progress...");
-            }
-            else if (last_->ok)
-            {
-                ImGui::TextColored(COLOR_GREEN, "%s", last_->message.c_str());
-                if (not last_->data.empty())
-                {
-                    ImGui::Text("value: %s", formatValue(writerTypes()[last_type_], last_->data).c_str());
-                    ImGui::TextDisabled("bytes: %s", hexDump(last_->data).c_str());
-                }
-            }
-            else
-            {
-                ImGui::TextColored(COLOR_RED, "%s", last_->message.c_str());
+                last_ = device.writeSDO(parseIndex(index_buf_), static_cast<uint8_t>(subindex_), access_, bytes);
             }
         }
 
-        // --- object dictionary discovery ---
-        ImGui::SeparatorText("Object dictionary");
-        OdScan const scan = device.odScan();   // one coherent scan per frame
-        ImGui::BeginDisabled(scan.running);
-        if (ImGui::Button("Discover OD"))
+        if (no_mailbox != nullptr)
         {
-            device.discoverOD();
-        }
-        ImGui::EndDisabled();
-        ImGui::SameLine();
-        if (scan.running)
-        {
-            ImGui::Text("scanning %d / %d...", scan.count, scan.total);
-        }
-        else if (scan.scanned)
-        {
-            if ((scan.total > 0) and (scan.count < scan.total))
-            {
-                // The scan was aborted (e.g. Back-to-PRE-OP mid-scan): say so instead
-                // of showing the partial count as if it were the whole dictionary.
-                ImGui::TextColored(COLOR_YELLOW, "%d / %d objects (incomplete: scan again)",
-                                   scan.count, scan.total);
-            }
-            else
-            {
-                ImGui::TextDisabled("%d objects", scan.count);
-            }
+            note(no_mailbox);
         }
         else
         {
-            ImGui::TextDisabled("not discovered");
+            note("Writes are volatile until the slave stores them (0x1010).");
+        }
+        if (not write_msg_.empty())
+        {
+            beginBox(Tone::bad);
+            ImGui::TextUnformatted(write_msg_.c_str());
+            endBox();
+        }
+        else if (last_ and (not last_->done))
+        {
+            muted("Transfer in progress...");
+        }
+        else if (last_)
+        {
+            Tone tone = Tone::ok;
+            if (not last_->ok)
+            {
+                tone = Tone::bad;
+            }
+            beginBox(tone);
+            ImGui::TextUnformatted(last_->message.c_str());
+            if (last_->ok and (not last_->data.empty()))
+            {
+                ImGui::PushFont(g_mono_font, 0.0f);
+                if (last_type_ != raw)
+                {
+                    ImGui::Text("= %s", formatValue(types[last_type_], last_->data).c_str());
+                    ImGui::SameLine();
+                }
+                muted(("[" + hexDump(last_->data) + "]").c_str());
+                ImGui::PopFont();
+            }
+            endBox();
+        }
+        endCard();
+    }
+
+    void SdoPanel::dictionaryCard(Device& device, char const* no_mailbox)
+    {
+        beginCard("##dictionary");
+        OdScan const scan = device.odScan();   // one coherent scan per frame
+        muted("Object dictionary");
+        ImGui::SameLine();
+        if (scan.running)
+        {
+            ImGui::Text("scanning %d / %d", scan.count, scan.total);
+        }
+        else if (scan.scanned and (scan.total > 0) and (scan.count < scan.total))
+        {
+            // Aborted, e.g. by a bus state change: a partial count is not the whole dictionary.
+            ImGui::TextColored(COLOR_YELLOW, "%d of %d objects, incomplete: discover again", scan.count, scan.total);
+        }
+        else if (scan.scanned)
+        {
+            ImGui::Text("%d objects", scan.count);
         }
 
+        char const* discover = "Discover";
+        if (scan.scanned)
+        {
+            discover = "Discover again";
+        }
+        char const* reason = no_mailbox;
+        if (scan.running)
+        {
+            reason = "A discovery is running";
+        }
+        float const filter = px(220.0f);
+        ImGui::SameLine();
+        alignRight(filter + ImGui::GetStyle().ItemSpacing.x + ImGui::CalcTextSize(discover).x + 2.0f * ImGui::GetStyle().FramePadding.x);
+        ImGui::SetNextItemWidth(filter);
+        ImGui::InputTextWithHint("##odfilter", "Filter by name or index", filter_buf_, sizeof(filter_buf_));
+        ImGui::SameLine();
+        if (button(discover, Look::plain, reason, "Read every object the slave lists: it can take a while"))
+        {
+            device.discoverOD();
+        }
         if (not scan.error.empty())
         {
             ImGui::TextColored(COLOR_RED, "%s", scan.error.c_str());
         }
-
-        ImGui::SetNextItemWidth(px(200.0f));
-        ImGui::InputTextWithHint("##odfilter", "filter by name/index", filter_buf_, sizeof(filter_buf_));
-
+        if (scan.running and (scan.total > 0))
+        {
+            ImGui::ProgressBar(static_cast<float>(scan.count) / static_cast<float>(scan.total), ImVec2(-FLT_MIN, px(6.0f)), "");
+        }
         if (scan.scanned)
         {
             renderOdTable(scan.objects);
         }
+        else
+        {
+            note("Not discovered yet. Click an object once listed to fill the transfer above.");
+        }
+        endCard();
     }
 
     void SdoPanel::renderOdTable(std::vector<OdObject> const& objects)
@@ -393,11 +424,9 @@ namespace kickcat::kickui
             c = static_cast<char>(std::tolower(c));
         }
 
-        ImGui::TextDisabled("Access: ro/rw/wo = read-only/read-write/write-only; "
-                            "Rx/Tx = PDO-mappable (hover a cell for per-state detail)");
         if (not ImGui::BeginTable("##od", 6,
-                ImGuiTableFlags_Borders | ImGuiTableFlags_RowBg | ImGuiTableFlags_ScrollY,
-                ImVec2(0.0f, ImGui::GetContentRegionAvail().y)))  // fill remaining height
+                ImGuiTableFlags_BordersInnerH | ImGuiTableFlags_ScrollY,
+                ImVec2(0.0f, px(420.0f))))
         {
             return;
         }

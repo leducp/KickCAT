@@ -519,7 +519,6 @@ namespace kickcat::kickui
     // (session is wired in update() when the device set is promoted.)
     void Device::requestState(uint8_t state)         { session->requestSlaveState(index, state); }
 
-    bool Device::sdoAvailable() const                { return session->sdoAvailable(); }
     std::shared_ptr<SdoResult> Device::readSDO(uint16_t obj_index, uint8_t subindex, int access)
     {
         return session->readSDO(index, obj_index, subindex, access);

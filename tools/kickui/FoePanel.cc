@@ -23,6 +23,13 @@ namespace kickcat::kickui
             std::snprintf(text, sizeof(text), "%.1f KiB", static_cast<double>(bytes) / 1024.0);
             return text;
         }
+
+        void textBox(Tone tone, std::string const& text)
+        {
+            beginBox(tone);
+            ImGui::TextUnformatted(text.c_str());
+            endBox();
+        }
     }
 
     bool FoePanel::appliesTo(Device const& device) const
@@ -32,31 +39,38 @@ namespace kickcat::kickui
 
     void FoePanel::render(BusSession& session, Device& device)
     {
-        if (not session.foeAvailable())
+        beginCard("##foe");
+        muted("File transfer (FoE)");
+        char const* reason = nullptr;
+        // BOOT is reached from INIT, with its own mailbox.
+        if ((not bootstrap_) and ((session.slaveAlStatus(device.index) & AL_STATE_MASK) == State::INIT))
         {
-            if (session.isOperatingAny())
-            {
-                ImGui::TextDisabled("Go back to PRE-OP to transfer files.");
-            }
-            else
-            {
-                ImGui::TextDisabled("Connect to a bus to transfer files.");
-            }
-            return;
+            reason = "FoE needs the mailbox, which INIT does not have. Set this slave to PRE-OP, or go to BOOT.";
+        }
+        if (session.isOperatingAny())
+        {
+            reason = "FoE needs the cyclic loop stopped. Set the bus to PRE-OP.";
+        }
+        char const* unavailable = reason;
+        bool const running = session.foeTransfer(device.index).running;
+        if ((reason == nullptr) and running)
+        {
+            reason = "A transfer is running";
         }
 
-        bool busy = session.foeTransfer(device.index).running;
-
-        ImGui::SeparatorText("File transfer");
-        ImGui::SetNextItemWidth(px(260.0f));
-        ImGui::InputTextWithHint("Remote name", "default: the local file name", remote_name_, sizeof(remote_name_));
+        ImGui::BeginDisabled(running);
+        row("Remote name");
+        ImGui::SetNextItemWidth(px(280.0f));
+        ImGui::InputTextWithHint("##name", "Default: the local file name", remote_name_, sizeof(remote_name_));
+        row("Password");
         ImGui::SetNextItemWidth(px(120.0f));
-        ImGui::InputScalar("Password", ImGuiDataType_U32, &password_, nullptr, nullptr, "%08X",
+        ImGui::InputScalar("##password", ImGuiDataType_U32, &password_, nullptr, nullptr, "%08X",
                            ImGuiInputTextFlags_CharsHexadecimal);
-        ImGui::Checkbox("Bootstrap state (firmware update)", &bootstrap_);
+        row("Firmware update");
+        ImGui::Checkbox("Go to BOOT first", &bootstrap_);
+        ImGui::EndDisabled();
 
-        ImGui::BeginDisabled(busy);
-        if (ImGui::Button("Push file..."))
+        if (button("Push file...", Look::primary, reason, "Send a file to the slave"))
         {
             auto selection = pfd::open_file("File to send to the slave", ".").result();
             if (not selection.empty())
@@ -83,8 +97,12 @@ namespace kickcat::kickui
             }
         }
         ImGui::SameLine();
-        ImGui::BeginDisabled(remote_name_[0] == '\0');
-        if (ImGui::Button("Pull file..."))
+        char const* pull_reason = reason;
+        if ((pull_reason == nullptr) and (remote_name_[0] == '\0'))
+        {
+            pull_reason = "Give the name of the file on the slave";
+        }
+        if (button("Pull file...", Look::plain, pull_reason, "Read a file from the slave"))
         {
             std::string path = pfd::save_file("Save the slave file as", remote_name_).result();
             if (not path.empty())
@@ -98,17 +116,19 @@ namespace kickcat::kickui
                 session.readFoE(device.index, remote_name_, password_, bootstrap_);
             }
         }
-        ImGui::EndDisabled();
-        ImGui::EndDisabled();
-
+        if (unavailable != nullptr)
+        {
+            note(unavailable);
+        }
         renderTransfer(session, device.index);
+        endCard();
     }
 
     void FoePanel::renderTransfer(BusSession& session, int slave_index)
     {
         if (not message_.empty())
         {
-            ImGui::TextColored(COLOR_RED, "%s", message_.c_str());
+            textBox(Tone::bad, message_);
             return;
         }
         if (not started_)
@@ -143,7 +163,7 @@ namespace kickcat::kickui
 
         if (not transfer.error.empty())
         {
-            ImGui::TextColored(COLOR_RED, "%s", transfer.error.c_str());
+            textBox(Tone::bad, transfer.error);
         }
         else
         {
@@ -162,17 +182,14 @@ namespace kickcat::kickui
             std::string done = "OK (" + std::to_string(transfer.transferred) + " bytes)";
             if (pull_)
             {
-                ImGui::TextColored(COLOR_GREEN, "%s, saved to %s", done.c_str(), save_path_.c_str());
+                done += ", saved to " + save_path_;
             }
-            else
-            {
-                ImGui::TextColored(COLOR_GREEN, "%s", done.c_str());
-            }
+            textBox(Tone::ok, done);
         }
 
         if (not transfer.warning.empty())
         {
-            ImGui::TextColored(COLOR_YELLOW, "%s", transfer.warning.c_str());
+            textBox(Tone::warn, transfer.warning);
         }
     }
 }
