@@ -802,6 +802,37 @@ TEST(EmulatedNetwork, master_cable_cut_loops_the_ring_back_at_the_slave)
     EXPECT_EQ((std::vector<size_t>{0, 1, 2}), discoverOrder(net, slaves, false, 3));
 }
 
+TEST(EmulatedNetwork, a_cut_cable_counts_a_lost_link_on_both_ends)
+{
+    auto slaves = makeSlaves(3);
+    EmulatedNetwork net(pointers(slaves));
+    auto lost = [&](size_t node)
+    {
+        std::array<uint8_t, 4> counters{};
+        slaves[node]->read(reg::LOST_LINK_COUNTER, counters.data(), counters.size());
+        return counters;
+    };
+
+    net.setLinkState(1, 2, false);
+    net.setLinkState(1, 2, false);  // already down
+    EXPECT_EQ((std::array<uint8_t, 4>{0, 0, 0, 0}), lost(0));
+    EXPECT_EQ((std::array<uint8_t, 4>{0, 1, 0, 0}), lost(1));
+    EXPECT_EQ((std::array<uint8_t, 4>{1, 0, 0, 0}), lost(2));
+
+    net.setLinkState(1, 2, true);
+    EXPECT_EQ((std::array<uint8_t, 4>{0, 1, 0, 0}), lost(1));
+
+    for (int i = 0; i < 300; ++i)
+    {
+        net.setLinkState(1, 2, false);
+        net.setLinkState(1, 2, true);
+    }
+    EXPECT_EQ(0xFF, lost(1)[1]);
+
+    net.setMasterLinkState(false, false);
+    EXPECT_EQ((std::array<uint8_t, 4>{1, 0, 0, 0}), lost(0));
+}
+
 TEST(EmulatedNetwork, master_cable_without_redundancy_port_is_ignored)
 {
     auto slaves = makeSlaves(2);

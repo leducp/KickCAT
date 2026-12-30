@@ -147,11 +147,29 @@ namespace kickcat
             Port& port = nodes_[node_a].ports[p];
             if (port.peer_node == node_b)
             {
-                port.up = up;
-                nodes_[node_b].ports[port.peer_port].up = up;
+                setPortLink(node_b, port.peer_port, up);
+                setPortLink(node_a, p, up);
             }
         }
         rebuild();
+    }
+
+    void EmulatedNetwork::setPortLink(size_t node, uint8_t port, bool up)
+    {
+        Port& p = nodes_[node].ports[port];
+        if (p.up and (not up) and (not p.closed))
+        {
+            // Datasheet sec2 2.9.6: counts on an open port, stops at 0xFF.
+            uint16_t const address = static_cast<uint16_t>(reg::LOST_LINK_COUNTER + port);
+            uint8_t count = 0;
+            nodes_[node].esc->read(address, &count, sizeof(count));
+            if (count < 0xFF)
+            {
+                ++count;
+                nodes_[node].esc->write(address, &count, sizeof(count));
+            }
+        }
+        p.up = up;
     }
 
     void EmulatedNetwork::setMasterLinkState(bool redundancy, bool up)
@@ -167,7 +185,7 @@ namespace kickcat
         {
             return;
         }
-        nodes_[node].ports[port].up = up;
+        setPortLink(node, port, up);
         rebuild();
     }
 
