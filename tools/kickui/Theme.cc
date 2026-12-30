@@ -1,7 +1,10 @@
 #include "Theme.h"
 
+#include <algorithm>
 #include <cassert>
 #include <cfloat>
+#include <cmath>
+#include <cstdio>
 
 namespace kickcat::kickui
 {
@@ -11,9 +14,6 @@ namespace kickcat::kickui
     namespace
     {
         constexpr float LABEL_WIDTH = 150.0f;
-
-        bool expert_          = false;
-        int  mode_generation_ = 0;
 
         struct Box
         {
@@ -232,20 +232,6 @@ namespace kickcat::kickui
         return color::DIM;
     }
 
-    void setExpert(bool expert, bool changed)
-    {
-        expert_ = expert;
-        if (changed)
-        {
-            ++mode_generation_;
-        }
-    }
-
-    bool expert()
-    {
-        return expert_;
-    }
-
     bool button(char const* label, Look look, char const* reason, char const* tooltip)
     {
         int const pushed = pushLook(look);
@@ -284,6 +270,20 @@ namespace kickcat::kickui
         {
             ImGui::SetItemTooltip("%s", reason);
         }
+    }
+
+    std::string elided(char const* text, float width)
+    {
+        std::string shown = text;
+        if (ImGui::CalcTextSize(text).x <= width)
+        {
+            return shown;
+        }
+        while ((not shown.empty()) and (ImGui::CalcTextSize((shown + "...").c_str()).x > width))
+        {
+            shown.pop_back();
+        }
+        return shown + "...";
     }
 
     void alignRight(float width)
@@ -400,23 +400,107 @@ namespace kickcat::kickui
         ImGui::SetNextItemWidth(-FLT_MIN);
     }
 
-    bool advanced(char const* id, char const* label)
+    bool fold(char const* label)
     {
-        // Each section remembers the mode generation it last followed, so one drawn for the
-        // first time after a switch (another page, another slave) follows it too.
-        ImGuiStorage* storage = ImGui::GetStateStorage();
-        ImGuiID const key = ImGui::GetID(id) + 1;
-        if (storage->GetInt(key, -1) != mode_generation_)
-        {
-            ImGui::SetNextItemOpen(expert_, ImGuiCond_Always);
-            storage->SetInt(key, mode_generation_);
-        }
-        ImGui::PushID(id);
         ImGui::PushStyleColor(ImGuiCol_Text, color::MUTED);
         bool const open = ImGui::TreeNodeEx(label, ImGuiTreeNodeFlags_NoTreePushOnOpen | ImGuiTreeNodeFlags_SpanAvailWidth);
         ImGui::PopStyleColor();
-        ImGui::PopID();
         return open;
+    }
+
+    void beginCard(char const* id, float width)
+    {
+        ImGui::PushStyleColor(ImGuiCol_ChildBg, color::PANEL);
+        ImGui::PushStyleVar(ImGuiStyleVar_ChildRounding, px(6.0f));
+        ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(px(12.0f), px(10.0f)));
+        ImGui::BeginChild(id, ImVec2(width, 0.0f), ImGuiChildFlags_Borders | ImGuiChildFlags_AutoResizeY);
+        ImGui::PopStyleVar(2);
+        ImGui::PopStyleColor();
+    }
+
+    void endCard()
+    {
+        ImGui::EndChild();
+    }
+
+    void chart(float height, std::size_t capacity, std::initializer_list<Curve> curves)
+    {
+        float lo = 0.0f;
+        float hi = 0.0f;
+        bool any = false;
+        for (Curve const& curve : curves)
+        {
+            for (float value : curve.values)
+            {
+                if (not any)
+                {
+                    lo  = value;
+                    hi  = value;
+                    any = true;
+                }
+                lo = std::min(lo, value);
+                hi = std::max(hi, value);
+            }
+        }
+        float const middle = (lo + hi) / 2.0f;
+        float half = (hi - lo) / 2.0f * 1.1f;
+        if (half < 0.01f)
+        {
+            half = 0.5f;
+        }
+
+        float const scale = px(64.0f);
+        ImVec2 const at = ImGui::GetCursorScreenPos();
+        ImVec2 const size(ImGui::GetContentRegionAvail().x, height);
+        ImGui::Dummy(size);
+        ImDrawList* drawing = ImGui::GetWindowDrawList();
+        float const left   = at.x + scale;
+        float const right  = at.x + size.x;
+        float const inset  = ImGui::GetTextLineHeight() / 2.0f;
+        float const top    = at.y + inset;
+        float const bottom = at.y + size.y - inset;
+        auto y_of = [&](float value)
+        {
+            return bottom - (value - (middle - half)) / (2.0f * half) * (bottom - top);
+        };
+
+        ImGui::PushFont(g_mono_font, 0.0f);
+        for (float value : {middle + half, middle, middle - half})
+        {
+            char text[24];
+            float shown = value;
+            if (std::abs(shown) < 0.005f)
+            {
+                shown = 0.0f;   // never "-0.00"
+            }
+            std::snprintf(text, sizeof(text), "%.2f", static_cast<double>(shown));
+            float const y = y_of(value);
+            drawing->AddText(ImVec2(at.x, y - inset), color::MUTED, text);
+            drawing->AddLine(ImVec2(left, y), ImVec2(right, y), IM_COL32(34, 39, 44, 255));
+        }
+        ImGui::PopFont();
+
+        float const step = (right - left) / static_cast<float>(capacity - 1);
+        for (Curve const& curve : curves)
+        {
+            std::size_t const count = curve.values.size();
+            for (std::size_t i = 1; i < count; ++i)
+            {
+                float const x = right - step * static_cast<float>(count - 1 - i);
+                drawing->AddLine(ImVec2(x - step, y_of(curve.values[i - 1])), ImVec2(x, y_of(curve.values[i])), curve.color, px(1.6f));
+            }
+        }
+    }
+
+    void legend(char const* label, ImU32 c)
+    {
+        float const side = px(9.0f);
+        float const height = ImGui::GetTextLineHeight();
+        ImVec2 const at = ImGui::GetCursorScreenPos();
+        ImGui::GetWindowDrawList()->AddRectFilled(ImVec2(at.x, at.y + (height - side) / 2.0f), ImVec2(at.x + side, at.y + (height + side) / 2.0f), c, px(2.0f));
+        ImGui::Dummy(ImVec2(side, height));
+        ImGui::SameLine(0.0f, px(5.0f));
+        muted(label);
     }
 
     void beginBox(Tone tone, bool full_width)

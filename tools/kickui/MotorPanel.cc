@@ -65,7 +65,7 @@ namespace kickcat::kickui
         // Guard against non-positive values, which the Drive rejects.
         bool changed = false;
         bool units_ok = (ticks_per_rev_ > 0.0f) and (gear_ratio_ > 0.0f) and (rated_torque_ > 0.0f);
-        if (advanced("units", "Units") or not units_ok)
+        if (fold("Units") or not units_ok)
         {
             changed |= ImGui::InputFloat("Encoder ticks / rev", &ticks_per_rev_);
             changed |= ImGui::InputFloat("Gear ratio",          &gear_ratio_);

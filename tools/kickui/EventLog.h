@@ -36,7 +36,7 @@ namespace kickcat::kickui
         std::deque<Entry> const& entries() const { return entries_; }
         size_t unread() const;
         size_t unreadAlerts() const;      // warnings and errors not marked read
-        bool   unreadErrors() const;
+        size_t unreadErrors() const;
         void   ackAll() { acked_ = entries_.size(); }
         void   clear();
 

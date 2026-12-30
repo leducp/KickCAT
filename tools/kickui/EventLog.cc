@@ -55,16 +55,17 @@ namespace kickcat::kickui
         return count;
     }
 
-    bool EventLog::unreadErrors() const
+    size_t EventLog::unreadErrors() const
     {
+        size_t count = 0;
         for (size_t i = acked_; i < entries_.size(); ++i)
         {
             if (entries_[i].severity == Severity::error)
             {
-                return true;
+                count += 1;
             }
         }
-        return false;
+        return count;
     }
 
     void EventLog::clear()

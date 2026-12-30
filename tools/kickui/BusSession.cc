@@ -694,7 +694,7 @@ namespace kickcat::kickui
                             dev.detected_profile = Profile::Generic;
                             notify(Severity::warning, slave.name() + " (position " + std::to_string(i)
                                    + "): object 0x1000 unreadable (" + e.what()
-                                   + "), profile not detected. Force one on its Device page in Expert mode.");
+                                   + "), profile not detected. Force one on its Device page.");
                         }
                     }
                     devices.push_back(std::move(dev));

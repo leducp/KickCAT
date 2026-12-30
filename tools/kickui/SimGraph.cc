@@ -290,7 +290,7 @@ namespace kickcat::kickui
         return "Release to plug S" + std::to_string(dragging_) + " into " + where + ".";
     }
 
-    bool SimGraph::render(SimScene& scene, bool editable, bool expert)
+    bool SimGraph::render(SimScene& scene, bool editable)
     {
         bool changed = false;
         layout(scene);
@@ -426,7 +426,7 @@ namespace kickcat::kickui
                 grab_ = ImVec2((mouse.x - tl.x) / g_ui_scale, (mouse.y - tl.y) / g_ui_scale);
                 target_ = Target{};
             }
-            if (editable and expert and ImGui::BeginPopupContextItem("##entry"))
+            if (editable and ImGui::BeginPopupContextItem("##entry"))
             {
                 ImGui::TextDisabled("S%d entered through", i);
                 ImGui::Separator();
