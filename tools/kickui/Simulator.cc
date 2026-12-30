@@ -1,6 +1,7 @@
 #include "Simulator.h"
 
 #include <algorithm>
+#include <functional>
 #include <array>
 #include <cstdio>
 #include <fstream>
@@ -51,6 +52,10 @@ namespace kickcat::kickui
             {
                 used[i][entry] = true;
             }
+        }
+        if (redundant() and (ring_slave < n) and (ring_port >= 0) and (ring_port < 4))
+        {
+            used[ring_slave][ring_port] = true;
         }
         for (int i = 0; i < n; ++i)
         {
@@ -110,29 +115,195 @@ namespace kickcat::kickui
         }
     }
 
+    bool SimScene::portUsed(int node, int port) const
+    {
+        if ((port == slaves[node].entry_port) or ((node == ring_slave) and (port == ring_port)))
+        {
+            return true;
+        }
+        std::vector<int> const ports = assignedPorts();
+        for (int i = 0; i < static_cast<int>(slaves.size()); ++i)
+        {
+            if ((slaves[i].parent == node) and (ports[i] == port))
+            {
+                return true;
+            }
+        }
+        return false;
+    }
+
     int SimScene::freePort(int node) const
     {
-        std::vector<int> const ports = assignedPorts();
         for (int port : FREE_PORT_ORDER)
         {
-            bool used = (port == slaves[node].entry_port);
-            for (int i = 0; i < static_cast<int>(slaves.size()); ++i)
-            {
-                if ((slaves[i].parent == node) and (ports[i] == port))
-                {
-                    used = true;
-                }
-            }
-            if (redundancy and (node == static_cast<int>(slaves.size()) - 1) and (port == 1))
-            {
-                used = true;   // the redundant master closes the ring there
-            }
-            if (not used)
+            if (not portUsed(node, port))
             {
                 return port;
             }
         }
         return -1;
+    }
+
+    void SimScene::remove(int node)
+    {
+        slaves.erase(slaves.begin() + node);
+        for (SimSlave& s : slaves)
+        {
+            if (s.parent == node)
+            {
+                s.parent      = SimSlave::UNPLUGGED;
+                s.parent_port = -1;
+            }
+            else if (s.parent > node)
+            {
+                s.parent -= 1;
+            }
+        }
+        if (ring_slave == node)
+        {
+            ring_slave = -1;
+        }
+        else if (ring_slave > node)
+        {
+            ring_slave -= 1;
+        }
+    }
+
+    bool SimScene::connect(SimPort a, SimPort b)
+    {
+        std::vector<std::pair<SimPort, SimPort>> cables;
+        auto keep = [&](SimPort from, SimPort to)
+        {
+            if (not ((from == a) or (from == b) or (to == a) or (to == b)))
+            {
+                cables.push_back({from, to});
+            }
+        };
+        int const n = static_cast<int>(slaves.size());
+        std::vector<int> const ports = assignedPorts();
+        for (int i = 0; i < n; ++i)
+        {
+            if (slaves[i].parent == SimSlave::MASTER)
+            {
+                keep({SimSlave::MASTER, 0}, {i, slaves[i].entry_port});
+            }
+            else if (slaves[i].parent >= 0)
+            {
+                keep({slaves[i].parent, ports[i]}, {i, slaves[i].entry_port});
+            }
+        }
+        if (redundant())
+        {
+            keep({SimSlave::RED, 0}, {ring_slave, ring_port});
+        }
+        cables.push_back({a, b});
+
+        SimScene wired = *this;
+        wired.ring_slave = -1;
+        for (SimSlave& s : wired.slaves)
+        {
+            s.parent      = SimSlave::UNPLUGGED;
+            s.parent_port = -1;
+        }
+        std::vector<bool> seen(n, false);
+        // Follow the cables of a node away from the one it is entered by.
+        std::function<bool(int, int)> follow = [&](int node, int entry)
+        {
+            for (auto [here, there] : cables)
+            {
+                if (there.node == node)
+                {
+                    std::swap(here, there);
+                }
+                if ((here.node != node) or (here.port == entry))
+                {
+                    continue;
+                }
+                if (there.node == SimSlave::RED)
+                {
+                    wired.ring_slave = node;
+                    wired.ring_port  = here.port;
+                    continue;
+                }
+                if ((there.node < 0) or seen[there.node])
+                {
+                    return false;
+                }
+                seen[there.node] = true;
+                SimSlave& s = wired.slaves[there.node];
+                s.parent     = node;
+                s.entry_port = there.port;
+                if (node >= 0)
+                {
+                    s.parent_port = here.port;
+                }
+                if (not follow(there.node, there.port))
+                {
+                    return false;
+                }
+            }
+            return true;
+        };
+        if (not follow(SimSlave::MASTER, -1))
+        {
+            return false;
+        }
+        // What does not lead to the master: from the slave that was already loose, if any.
+        for (bool loose : {true, false})
+        {
+            for (int i = 0; i < n; ++i)
+            {
+                if (seen[i] or (loose and (slaves[i].parent != SimSlave::UNPLUGGED)))
+                {
+                    continue;
+                }
+                seen[i] = true;
+                if (not follow(i, -1))
+                {
+                    return false;
+                }
+            }
+        }
+        for (int i = 0; i < n; ++i)
+        {
+            // A loose slave is entered by a port without cable.
+            SimSlave& s = wired.slaves[i];
+            for (int port = 0; (s.parent == SimSlave::UNPLUGGED) and (port < 4); ++port)
+            {
+                bool const cabled = std::any_of(cables.begin(), cables.end(), [&](auto const& cable)
+                {
+                    SimPort const entry{i, s.entry_port};
+                    return (cable.first == entry) or (cable.second == entry);
+                });
+                if (cabled)
+                {
+                    s.entry_port = port;
+                }
+            }
+        }
+        if (not wired.validate().empty())
+        {
+            return false;
+        }
+        *this = wired;
+        return true;
+    }
+
+    std::string SimScene::launchable() const
+    {
+        std::string const invalid = validate();
+        if (not invalid.empty())
+        {
+            return invalid;
+        }
+        for (int i = 0; i < static_cast<int>(slaves.size()); ++i)
+        {
+            if (slaves[i].parent == SimSlave::UNPLUGGED)
+            {
+                return "S" + std::to_string(i) + " is unplugged: plug it in or remove it";
+            }
+        }
+        return {};
     }
 
     std::string SimScene::validate() const
@@ -155,9 +326,16 @@ namespace kickcat::kickui
         for (int i = 0; i < n; ++i)
         {
             int const p = slaves[i].parent;
-            if (p < 0)
+            if (p == SimSlave::MASTER)
             {
                 ++roots;
+            }
+            if (p < SimSlave::UNPLUGGED)
+            {
+                return "S" + std::to_string(i) + " is plugged into nothing known";
+            }
+            if (p < 0)
+            {
                 continue;
             }
             if (p >= n)
@@ -169,9 +347,13 @@ namespace kickcat::kickui
                 return "S" + std::to_string(i) + " is plugged into its own branch: the wiring loops";
             }
         }
-        if (roots != 1)
+        if (roots > 1)
         {
-            return "exactly one slave must be plugged into the master";
+            return "only one slave can be plugged into the master";
+        }
+        if (redundant() and ((ring_slave >= n) or (ring_port < 0) or (ring_port > 3)))
+        {
+            return "the redundant cable goes to a port that does not exist";
         }
         // An explicit port is a promise: two cables on one port, or a cable on the parent's
         // entry port, is an error, never silently moved elsewhere.
@@ -179,6 +361,14 @@ namespace kickcat::kickui
         {
             std::array<int, 4> taken{-1, -1, -1, -1};
             taken[slaves[node].entry_port] = node;
+            if (node == ring_slave)
+            {
+                if (taken[ring_port] >= 0)
+                {
+                    return "S" + std::to_string(node) + " port " + std::to_string(ring_port) + " is used twice";
+                }
+                taken[ring_port] = node;
+            }
             for (int i = 0; i < n; ++i)
             {
                 int const port = slaves[i].parent_port;
@@ -201,23 +391,6 @@ namespace kickcat::kickui
                 return "S" + std::to_string(slaves[i].parent) + " has no free port left for S" + std::to_string(i);
             }
         }
-        if (redundancy)
-        {
-            int const tail = n - 1;
-            bool used = (slaves[tail].entry_port == 1);
-            for (int i = 0; i < n; ++i)
-            {
-                if ((slaves[i].parent == tail) and (ports[i] == 1))
-                {
-                    used = true;
-                }
-            }
-            if (used)
-            {
-                return "cable redundancy closes the ring on S" + std::to_string(tail)
-                     + " port 1, which is in use: free it or turn redundancy off";
-            }
-        }
         return {};
     }
 
@@ -231,10 +404,11 @@ namespace kickcat::kickui
         }
         std::ofstream f(path);
         if (not f) { message = std::string("cannot write ") + path; return false; }
-        int red = 0;
-        if (redundancy) { red = 1; }
         f << "# kickui sim scene\n";
-        f << "redundancy " << red << "\n";
+        if (redundant())
+        {
+            f << "ring " << ring_slave << " " << ring_port << "\n";
+        }
         for (SimSlave const& s : slaves)
         {
             f << "slave " << s.config << " " << s.parent << " " << s.parent_port << " " << s.entry_port
@@ -254,7 +428,8 @@ namespace kickcat::kickui
         std::ifstream f(path);
         if (not f) { message = std::string("cannot open ") + path; return false; }
         std::vector<SimSlave> loaded;
-        bool red = false;
+        bool tail_ring = false; // older scenes: "redundancy 1" closes the ring on the last slave, port 1
+        SimScene candidate;
         std::string tok;
         while (f >> tok)
         {
@@ -262,7 +437,11 @@ namespace kickcat::kickui
             {
                 int v = 0;
                 f >> v;
-                red = (v != 0);
+                tail_ring = (v != 0);
+            }
+            else if (tok == "ring")
+            {
+                f >> candidate.ring_slave >> candidate.ring_port;
             }
             else if (tok == "slave")
             {
@@ -317,9 +496,12 @@ namespace kickcat::kickui
             }
         }
         if (loaded.empty()) { message = std::string("no slaves in ") + path; return false; }
-        SimScene candidate;
-        candidate.slaves     = std::move(loaded);
-        candidate.redundancy = red;
+        candidate.slaves = std::move(loaded);
+        if (tail_ring)
+        {
+            candidate.ring_slave = static_cast<int>(candidate.slaves.size()) - 1;
+            candidate.ring_port  = 1;
+        }
         std::string invalid = candidate.validate();
         if (not invalid.empty())
         {
@@ -328,7 +510,8 @@ namespace kickcat::kickui
         }
         candidate.freezePorts();
         slaves     = std::move(candidate.slaves);
-        redundancy = red;
+        ring_slave = candidate.ring_slave;
+        ring_port  = candidate.ring_port;
         message    = std::string("loaded ") + path;
         return true;
     }
@@ -338,7 +521,7 @@ namespace kickcat::kickui
         // Each child needs a DISTINCT port on its parent: two children sharing a
         // port would overwrite each other in EmulatedNetwork::connect() and
         // silently orphan a slave.
-        error = validate();
+        error = launchable();
         if (not error.empty())
         {
             return false;
@@ -369,12 +552,10 @@ namespace kickcat::kickui
                     ", \"b\": " + std::to_string(i) + ", \"port_b\": " + std::to_string(s.entry_port) + "}";
         }
         json += "\n  ]";
-        if (redundancy)
+        if (redundant())
         {
-            // The redundant master port closes the ring on the tail slave's
-            // spare port (port 1, the downstream side of the last slave).
-            int tail = static_cast<int>(slaves.size()) - 1;
-            json += ",\n  \"redundancy_injection\": {\"node\": " + std::to_string(tail) + ", \"port\": 1}";
+            json += ",\n  \"redundancy_injection\": {\"node\": " + std::to_string(ring_slave)
+                  + ", \"port\": " + std::to_string(ring_port) + "}";
         }
         json += "\n}\n";
 
@@ -397,10 +578,9 @@ namespace kickcat::kickui
     {
         // The frame's walk through the configured tree: a node is scanned (gets its
         // auto-increment position) when the frame passes its port 0, which for a node
-        // entered on another port is on the way back from its port-0 branch.
-        // Returns true once the frame left the segment through the redundant master port.
-        bool walkScan(int node, std::vector<SimSlave> const& slaves, std::vector<int> const& ports,
-                      int redundancy_tail, std::vector<int>& order)
+        // entered on another port is on the way back from its port-0 branch. With a ring the
+        // copy sent on the redundant port goes on where the nominal one left the bus.
+        void walkScan(int node, std::vector<SimSlave> const& slaves, std::vector<int> const& ports, std::vector<int>& order)
         {
             int const entry = slaves[node].entry_port;
             if (entry == 0)
@@ -411,34 +591,24 @@ namespace kickcat::kickui
             for (int k = 1; k < 4; ++k)
             {
                 int const port = PORT_ORDER[(start + k) % 4];
-                if ((node == redundancy_tail) and (port == 1))
-                {
-                    return true;
-                }
-                int child = -1;
                 for (int i = 0; i < static_cast<int>(slaves.size()); ++i)
                 {
                     if ((slaves[i].parent == node) and (ports[i] == port))
                     {
-                        child = i;
+                        walkScan(i, slaves, ports, order);
                     }
-                }
-                if ((child >= 0) and walkScan(child, slaves, ports, redundancy_tail, order))
-                {
-                    return true;
                 }
                 if (port == 0)
                 {
                     order.push_back(node);   // through the processing unit: on return, or looped back
                 }
             }
-            return false;
         }
     }
 
     std::vector<int> SimScene::scanToEditorOrder() const
     {
-        if (not validate().empty())
+        if (not launchable().empty())
         {
             return {};
         }
@@ -450,13 +620,8 @@ namespace kickcat::kickui
                 root = i;
             }
         }
-        int redundancy_tail = -1;
-        if (redundancy)
-        {
-            redundancy_tail = static_cast<int>(slaves.size()) - 1;
-        }
         std::vector<int> order;
-        walkScan(root, slaves, assignedPorts(), redundancy_tail, order);
+        walkScan(root, slaves, assignedPorts(), order);
         if (order.size() != slaves.size())
         {
             return {};
@@ -515,7 +680,7 @@ namespace kickcat::kickui
         // network_simulator -i tap:server [-r tap:server] --control <shm> --topology <file> -s <cfg0> ...
         // --topology / -s come last; -s consumes the remaining arguments.
         std::vector<std::string> args = {bin, "-i", "tap:server"};
-        if (scene.redundancy)
+        if (scene.redundant())
         {
             args.push_back("-r");
             args.push_back("tap:server");   // redundant pair uses the default tap_redundant shm
