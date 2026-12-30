@@ -1806,10 +1806,14 @@ namespace kickcat::kickui
                     {
                         in_error += 1;
                     }
-                    for (int p = 0; p < 4; ++p)
-                    {
-                        lost += s.stats.lost_total[p];
-                    }
+                }
+            }
+
+            if (snap)
+            {
+                for (Link const& link : linksOf(*snap))
+                {
+                    lost += link.lost;
                 }
             }
 
@@ -1868,79 +1872,183 @@ namespace kickcat::kickui
 
         void esmLadder(std::array<int, 4> const& per_state)
         {
-            section("EtherCAT state machine", "what each state allows, and what the master sets up on the way up");
-            static constexpr char const* ALLOWS[4] = {"Registers only", "Mailbox: SDO, FoE", "Inputs valid, outputs safe", "Outputs applied"};
-            std::array<ImU32, 4> const dots{color::INIT, color::ACCENT, color::WARN, color::OK};
-            std::array<Tone, 4> const tones{Tone::idle, Tone::busy, Tone::warn, Tone::ok};
+            struct Step
+            {
+                char const* name;
+                char const* allows;
+                char const* before;     // what the master does to get there
+                ImU32 ink;
+                Tone tone;
+            };
+            static constexpr std::array<Step, 4> STEPS{{
+                {"INIT",    "Registers only",             nullptr,                                                color::INIT,   Tone::idle},
+                {"PRE-OP",  "Mailbox: SDO, FoE",          "Mailbox sync managers (SM0/SM1)",                      color::ACCENT, Tone::busy},
+                {"SAFE-OP", "Inputs valid, outputs safe", "PDO mapping, SM2/SM3, FMMUs, DC; cyclic loop starts",  color::WARN,   Tone::warn},
+                {"OP",      "Outputs applied",            "Outputs valid",                                        color::OK,     Tone::ok},
+            }};
+            beginCard("##esm_card");
+            muted("EtherCAT state machine");
+            char const* aside = "What each state allows, and what the master does on the way up";
+            ImGui::SameLine();
+            alignRight(ImGui::CalcTextSize(aside).x);
+            muted(aside);
+            int highest = -1;
+            for (int i = 0; i < 4; ++i)
+            {
+                if (per_state[i] > 0)
+                {
+                    highest = i;
+                }
+            }
             if (ImGui::BeginTable("##esm", 7, ImGuiTableFlags_SizingStretchProp))
             {
                 for (int i = 0; i < 4; ++i)
                 {
-                    ImGui::TableSetupColumn(nullptr, ImGuiTableColumnFlags_WidthStretch, 1.0f);
-                    if (i < 3)
+                    if (i > 0)
                     {
-                        ImGui::TableSetupColumn(nullptr, ImGuiTableColumnFlags_WidthFixed, px(24.0f));
+                        ImGui::TableSetupColumn(nullptr, ImGuiTableColumnFlags_WidthStretch);
                     }
+                    ImGui::TableSetupColumn(nullptr, ImGuiTableColumnFlags_WidthFixed, px(136.0f));
                 }
                 for (int i = 0; i < 4; ++i)
                 {
+                    Step const& step = STEPS[i];
                     ImGui::TableNextColumn();
+                    if (step.before != nullptr)
+                    {
+                        ImU32 line = color::LINE;
+                        if (highest >= i)
+                        {
+                            line = step.ink;
+                        }
+                        ImVec2 const at = ImGui::GetCursorScreenPos();
+                        float const y = at.y + px(8.0f) + ImGui::GetTextLineHeight() / 2.0f;
+                        ImGui::GetWindowDrawList()->AddLine(ImVec2(at.x - px(4.0f), y), ImVec2(at.x + ImGui::GetContentRegionAvail().x + px(4.0f), y), line, px(2.0f));
+                        ImGui::SetCursorPosY(ImGui::GetCursorPosY() + ImGui::GetTextLineHeight() + px(10.0f));
+                        ImGui::PushFont(nullptr, ImGui::GetStyle().FontSizeBase * 0.85f);
+                        note(step.before);
+                        ImGui::PopFont();
+                        ImGui::TableNextColumn();
+                    }
                     Tone tone = Tone::idle;
                     if (per_state[i] > 0)
                     {
-                        tone = tones[i];
+                        tone = step.tone;
                     }
                     beginBox(tone);
-                    dot(dots[i]);
+                    dot(step.ink);
                     ImGui::SameLine();
-                    ImGui::TextUnformatted(STATE_BUTTONS[i].label);
+                    ImGui::TextUnformatted(step.name);
                     if (per_state[i] > 0)
                     {
                         ImGui::SameLine();
-                        char const* plural = "s";
-                        if (per_state[i] == 1)
-                        {
-                            plural = "";
-                        }
-                        char count[24];
-                        std::snprintf(count, sizeof(count), "%d slave%s", per_state[i], plural);
-                        muted(count);
+                        muted(counted(static_cast<std::size_t>(per_state[i]), "slave").c_str());
                     }
-                    muted(ALLOWS[i]);
+                    ImGui::PushFont(nullptr, ImGui::GetStyle().FontSizeBase * 0.85f);
+                    muted(step.allows);
+                    ImGui::PopFont();
                     endBox();
-                    if (i < 3)
-                    {
-                        ImGui::TableNextColumn();
-                        ImGui::SetCursorPosY(ImGui::GetCursorPosY() + ImGui::GetTextLineHeight());
-                        muted("->");
-                    }
                 }
                 ImGui::EndTable();
             }
-            note("INIT to PRE-OP: mailbox sync managers (SM0/SM1).\n"
-                 "PRE-OP to SAFE-OP: PDO mapping of the mapped slaves (SM2/SM3, FMMUs) and DC; the cyclic loop starts.\n"
-                 "SAFE-OP to OP: outputs become valid.");
+            endCard();
+        }
+
+        struct LinkEnd
+        {
+            int slave;
+            int port;
+        };
+
+        struct Link
+        {
+            std::string          name;
+            LinkState            state;
+            std::vector<LinkEnd> ends;
+            std::uint64_t        lost;  // both ends see the same loss: the larger count, not the sum
+        };
+
+        std::string portName(LinkEnd end)
+        {
+            return "S" + std::to_string(slaveLabel(end.slave)) + " port " + std::to_string(end.port);
+        }
+
+        // One entry per cable, as the slaves on both ends report it.
+        std::vector<Link> linksOf(BusSnapshot const& snap)
+        {
+            std::vector<Link> links;
+            std::vector<std::array<bool, 4>> shown(snap.slaves.size(), {false, false, false, false});
+            auto add = [&](std::string const& name, LinkState state, std::vector<LinkEnd> const& ends)
+            {
+                std::uint64_t lost = 0;
+                for (LinkEnd const& end : ends)
+                {
+                    shown[end.slave][end.port] = true;
+                    lost = std::max<std::uint64_t>(lost, snap.slaves[end.slave].stats.lost_total[end.port]);
+                }
+                links.push_back({name, state, ends, lost});
+            };
+
+            // Topology nodes are aligned with the slaves.
+            TopologyInfo const& topo = snap.topology;
+            for (int i = 0; i < static_cast<int>(std::min(topo.nodes.size(), snap.slaves.size())); ++i)
+            {
+                std::vector<LinkEnd> ends{{i, std::max(topo.routing.upstream[i], 0)}};
+                int const parent = parentIndex(topo, i);
+                if (parent >= 0)
+                {
+                    ends.push_back({parent, topo.routing.parent_port[i]});
+                }
+                add(cableName(topo, i, [this](int slave) { return slaveLabel(slave); }), linkState(topo, i), ends);
+            }
+
+            // Ports out of the tree with something to tell: the return of a redundancy ring, an unplugged cable.
+            for (int i = 0; i < static_cast<int>(snap.slaves.size()); ++i)
+            {
+                SlaveSnapshot const& s = snap.slaves[i];
+                for (int p = 0; p < 4; ++p)
+                {
+                    bool const ring = (i == topo.routing.ring_node) and (p == topo.routing.ring_port);
+                    if (not shown[i][p] and (ring or s.port_com[p] or (s.stats.lost_total[p] > 0) or (s.stats.rxerr_total[p] > 0)))
+                    {
+                        LinkState state = LinkState::down;
+                        std::string name = portName({i, p});
+                        if (s.port_com[p])
+                        {
+                            state = LinkState::up;
+                        }
+                        if (ring)
+                        {
+                            name = "Master RED - " + name;
+                        }
+                        add(name, state, {{i, p}});
+                    }
+                }
+            }
+            return links;
         }
 
         void links(std::shared_ptr<const BusSnapshot> const& snap)
         {
-            section("Links", "lost links and receive errors of both ends of each cable, since connect or the last reset");
-            char const* reset_reason = nullptr;
-            if (not session_.isConnected())
-            {
-                reset_reason = "Connect to a bus first";
-            }
-            if (smallButton("Reset counters", Look::plain, reset_reason,
-                            "Totals accumulate here; the slaves' own counters clear themselves before they saturate"))
-            {
-                session_.clearErrorCounters();
-            }
             if (not snap or snap->slaves.empty())
             {
                 return;
             }
-            if (not ImGui::BeginTable("##links", 4, ImGuiTableFlags_Borders | ImGuiTableFlags_RowBg | ImGuiTableFlags_SizingStretchProp))
+            beginCard("##links_card");
+            muted("Links");
+            char const* aside = "Counters since connect, read from each slave";
+            ImGui::SameLine();
+            alignRight(ImGui::CalcTextSize(aside).x + ImGui::CalcTextSize("Reset counters").x + px(14.0f) + ImGui::GetStyle().ItemSpacing.x);
+            muted(aside);
+            ImGui::SameLine();
+            if (smallButton("Reset counters", Look::plain, nullptr,
+                            "Totals accumulate here; the slaves' own counters clear themselves before they saturate"))
             {
+                session_.clearErrorCounters();
+            }
+            if (not ImGui::BeginTable("##links", 4, ImGuiTableFlags_BordersInnerH | ImGuiTableFlags_SizingStretchProp))
+            {
+                endCard();
                 return;
             }
             ImGui::TableSetupColumn("Link", ImGuiTableColumnFlags_WidthStretch, 3.0f);
@@ -1949,27 +2057,14 @@ namespace kickcat::kickui
             ImGui::TableSetupColumn("RX errors");
             ImGui::TableHeadersRow();
 
-            struct End
+            for (Link const& link : linksOf(*snap))
             {
-                int slave;
-                int port;
-            };
-            auto portName = [&](End end)
-            {
-                return "S" + std::to_string(slaveLabel(end.slave)) + " port " + std::to_string(end.port);
-            };
-            std::vector<std::array<bool, 4>> shown(snap->slaves.size(), {false, false, false, false});
-            auto row = [&](std::string const& name, LinkState state, std::vector<End> const& ends)
-            {
-                uint64_t lost = 0;
-                uint64_t errors = 0;
+                std::uint64_t errors = 0;
                 char const* at_least = "";
                 std::string detail;
-                for (End const& end : ends)
+                for (LinkEnd const& end : link.ends)
                 {
                     SlaveErrorStats const& stats = snap->slaves[end.slave].stats;
-                    shown[end.slave][end.port] = true;
-                    lost   += stats.lost_total[end.port];
                     errors += stats.rxerr_total[end.port];
                     detail += portName(end) + ": " + std::to_string(stats.lost_total[end.port]) + " lost links, "
                             + std::to_string(stats.rxerr_total[end.port]) + " receive errors\n";
@@ -1981,16 +2076,16 @@ namespace kickcat::kickui
                 }
                 ImGui::TableNextRow();
                 ImGui::TableNextColumn();
-                ImGui::Selectable(name.c_str(), false, ImGuiSelectableFlags_SpanAllColumns);
+                ImGui::Selectable(link.name.c_str(), false, ImGuiSelectableFlags_SpanAllColumns);
                 ImGui::SetItemTooltip("%s", detail.c_str());
                 ImGui::TableNextColumn();
-                switch (state)
+                switch (link.state)
                 {
                     case LinkState::up:      { ImGui::TextColored(COLOR_GREEN, "up");    break; }
                     case LinkState::down:    { ImGui::TextColored(COLOR_RED, "no link"); break; }
                     case LinkState::unknown: { ImGui::TextDisabled("?");                 break; }
                 }
-                for (uint64_t count : {lost, errors})
+                for (std::uint64_t count : {link.lost, errors})
                 {
                     ImVec4 ink = vec(color::MUTED);
                     if (count > 0)
@@ -2000,43 +2095,9 @@ namespace kickcat::kickui
                     ImGui::TableNextColumn();
                     ImGui::TextColored(ink, "%llu%s", static_cast<unsigned long long>(count), at_least);
                 }
-            };
-
-            // Topology nodes are aligned with the slaves.
-            TopologyInfo const& topo = snap->topology;
-            for (int i = 0; i < static_cast<int>(topo.nodes.size()); ++i)
-            {
-                End const entry{i, std::max(topo.routing.upstream[i], 0)};
-                int const parent = parentIndex(topo, i);
-                if (parent < 0)
-                {
-                    row("Master - " + portName(entry), linkState(topo, i), {entry});
-                }
-                else
-                {
-                    End const from{parent, topo.routing.parent_port[i]};
-                    row(portName(from) + " - " + portName(entry), linkState(topo, i), {from, entry});
-                }
-            }
-
-            // Ports out of the tree with something to tell: the return of a redundancy ring, an unplugged cable.
-            for (int i = 0; i < static_cast<int>(snap->slaves.size()); ++i)
-            {
-                SlaveSnapshot const& s = snap->slaves[i];
-                for (int p = 0; p < 4; ++p)
-                {
-                    if (not shown[i][p] and (s.port_com[p] or (s.stats.lost_total[p] > 0) or (s.stats.rxerr_total[p] > 0)))
-                    {
-                        LinkState state = LinkState::down;
-                        if (s.port_com[p])
-                        {
-                            state = LinkState::up;
-                        }
-                        row(portName({i, p}), state, {{i, p}});
-                    }
-                }
             }
             ImGui::EndTable();
+            endCard();
         }
 
         // Distributed-clock discipline: the master soft-PLL locking the RT cadence to the

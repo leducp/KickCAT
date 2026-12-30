@@ -225,9 +225,8 @@ namespace kickcat::kickui
         int64_t masterJitter() const { return master_jitter_ns_; }
 
         // Cable redundancy: a non-empty redundant interface makes connect open a
-        // second socket and probe the ring (Link::checkRedundancyNeeded). Set on
-        // the UI thread before connect(). redundancyActive() reflects the live
-        // ring state (set by the Link callback when a cable break is detected).
+        // second socket. Set on the UI thread before connect(). redundancyActive()
+        // reflects the live ring state.
         void setRedundancy(std::string const& redundant_interface);
         bool redundancyEnabled() const;
         bool redundancyActive()  const { return redundancy_active_; }
@@ -391,7 +390,11 @@ namespace kickcat::kickui
         void executeTopology(std::function<void()> const& cyclic);
         void enqueue(SdoCommand cmd);
         void refreshSlaveStates();
-        void refreshDiagnostics();   // bus thread: error counters + AL code + port link -> slave_diag_
+        // Bus thread: error counters, AL code and port links of every slave.
+        void refreshDiagnostics();   // both steps below for every slave, waiting for the answers
+        void requestDiagnostics(std::size_t index);   // queue the reads of one slave, sent with the next frame
+        void collectDiagnostics(std::size_t index);   // once they are back: counters and links, not the wiring
+        void resetDiagnostics();
         void setSlaveState(int index, uint8_t state);
         // True when an in-flight mailbox op should abort: the whole bus thread is
         // stopping (bus_stop_), or the cyclic phase is being left (rt_stop_).
@@ -505,9 +508,20 @@ namespace kickcat::kickui
             SlaveErrorStats stats;
             uint8_t last_lost[4]  = {0, 0, 0, 0};
             uint8_t last_rxerr[4] = {0, 0, 0, 0};
+            bool    clear = false;   // zero the slave's counters with the next read
         };
         std::vector<SlaveDiag>  slave_diag_;
-        bool diag_clear_pending_ = false;   // bus thread only; set by a ClearErrors command
+
+        // Bus thread: the answers of the slave being read.
+        struct DiagAnswer
+        {
+            std::size_t slave = 0;   // a late callback of the previous one is dropped
+            ErrorCounters counters;
+            bool counted = false;
+            bool cleared = false;
+            bool linked  = false;
+        };
+        DiagAnswer diag_answer_;
 
         // Discrete bus->UI results (SDO-info/mapping/state-action). The bus-owning
         // thread emits Events; the UI thread drains them in update() into the

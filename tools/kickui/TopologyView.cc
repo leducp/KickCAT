@@ -37,15 +37,28 @@ namespace kickcat::kickui
                 int p = PORT_ORDER[oi];
                 if (topo.nodes[i].port_com[p] and (p != r.upstream[i])) { down.push_back(p); }
             }
-            int k = 0;
+            std::vector<int> children;
             for (int j = 0; j < N; ++j)
             {
-                if (j == i) { continue; }
-                if (topo.nodes[j].parent_address == topo.nodes[i].address)
+                if ((j != i) and (topo.nodes[j].parent_address == topo.nodes[i].address))
                 {
-                    if (k < static_cast<int>(down.size())) { r.parent_port[j] = down[k]; }
-                    else                                   { r.parent_port[j] = 1; }
-                    k += 1;
+                    children.push_back(j);
+                }
+            }
+            if ((topo.ring_exit >= 0) and (down.size() == children.size() + 1))
+            {
+                // The frame took it after the children seen before it left the bus.
+                auto const before = std::count_if(children.begin(), children.end(), [&](int child) { return child < topo.ring_exit; });
+                r.ring_node = i;
+                r.ring_port = down[before];
+                down.erase(down.begin() + before);
+            }
+            for (std::size_t k = 0; k < children.size(); ++k)
+            {
+                r.parent_port[children[k]] = 1;
+                if (k < down.size())
+                {
+                    r.parent_port[children[k]] = down[k];
                 }
             }
         }
@@ -82,6 +95,17 @@ namespace kickcat::kickui
             return LinkState::up;
         }
         return LinkState::down;
+    }
+
+    std::string cableName(TopologyInfo const& topo, int node, std::function<int(int)> const& label)
+    {
+        std::string const entry = "S" + std::to_string(label(node)) + " port " + std::to_string(std::max(topo.routing.upstream[node], 0));
+        int const parent = parentIndex(topo, node);
+        if (parent < 0)
+        {
+            return "Master - " + entry;
+        }
+        return "S" + std::to_string(label(parent)) + " port " + std::to_string(topo.routing.parent_port[node]) + " - " + entry;
     }
 
     ImVec4 TopologyView::slaveStateColor(int slave_index) const
