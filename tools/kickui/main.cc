@@ -1273,35 +1273,21 @@ namespace kickcat::kickui
             ImGui::BeginDisabled(scene_.slaves.size() <= 1);
             if (ImGui::Button("Remove slave"))
             {
-                // The removed slave's children take its place, when its parent has the ports for them.
-                std::vector<SimSlave> const before = scene_.slaves;
-                SimSlave const removed = scene_.slaves.back();
-                scene_.slaves.pop_back();
-                for (SimSlave& s : scene_.slaves)
-                {
-                    if (s.parent >= static_cast<int>(scene_.slaves.size()))
-                    {
-                        s.parent      = removed.parent;
-                        s.parent_port = -1;
-                    }
-                }
-                std::string const invalid = scene_.validate();
-                if (invalid.empty())
-                {
-                    scene_.freezePorts();
-                    scene_dirty_ = true;
-                }
-                else
-                {
-                    scene_.slaves  = before;
-                    sim_scene_ok_  = false;
-                    sim_scene_msg_ = "Not removed: " + invalid;
-                }
+                scene_.remove(static_cast<int>(scene_.slaves.size()) - 1);
+                scene_dirty_ = true;
             }
             ImGui::EndDisabled();
 
-            if (ImGui::Checkbox("Cable redundancy (ring)", &scene_.redundancy))
+            bool ring = scene_.redundant();
+            if (ImGui::Checkbox("Cable redundancy (ring)", &ring))
             {
+                int const before = scene_.ring_slave;
+                scene_.ring_slave = -1;
+                if (ring)
+                {
+                    scene_.ring_slave = static_cast<int>(scene_.slaves.size()) - 1;
+                    scene_.ring_port  = 1;
+                }
                 std::string const invalid = scene_.validate();
                 if (invalid.empty())
                 {
@@ -1309,7 +1295,7 @@ namespace kickcat::kickui
                 }
                 else
                 {
-                    scene_.redundancy = not scene_.redundancy;
+                    scene_.ring_slave = before;
                     sim_scene_ok_  = false;
                     sim_scene_msg_ = "Redundancy not changed: " + invalid;
                 }
@@ -1425,7 +1411,7 @@ namespace kickcat::kickui
             }
             if (ifaces[iface_index_].name == "tap:client")
             {
-                if (scene_.redundancy)
+                if (scene_.redundant())
                 {
                     return "tap:client";
                 }

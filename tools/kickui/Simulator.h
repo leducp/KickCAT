@@ -16,27 +16,52 @@ namespace kickcat::kickui
     struct SimSlave
     {
         char  config[256] = "simulation/slave_configs/ecat402-drive.json";
-        int   parent      = -1;   // -1 = plugged into the master
+        static constexpr int MASTER    = -1;
+        static constexpr int UNPLUGGED = -2;
+        static constexpr int RED       = -3;   // the redundant port of the master, never a parent
+
+        int   parent      = MASTER; // slave it is plugged into, or one of the above
         int   parent_port = -1;   // port of the parent it hangs off; -1 = the next free one
         int   entry_port  = 0;    // its port the cable from the parent enters: 0 (IN) on a normal bus
         float x           = -1.0f;  // editor position, unscaled; negative = laid out automatically
         float y           = -1.0f;
     };
 
-    // The simulator editor scene: slave rows + ring flag, scene persistence, the
+    // Where a cable goes: a port of a slave, or MASTER or RED with port 0.
+    struct SimPort
+    {
+        int node = SimSlave::UNPLUGGED;
+        int port = 0;
+        bool operator==(SimPort const& other) const { return (node == other.node) and (port == other.port); }
+    };
+
+    // The simulator editor scene: slaves and ring cable, scene persistence, the
     // network_simulator topology file, and the editor<->scan order mapping.
     class SimScene
     {
     public:
         std::vector<SimSlave> slaves{SimSlave{}};
-        bool redundancy = false;   // ring: -r + redundancy_injection
+        // Slave and port the redundant master port is plugged into: the ring. No slave = no redundancy.
+        int  ring_slave = -1;
+        int  ring_port  = 1;
+        bool redundant() const { return ring_slave >= 0; }
 
         // Per-slave port on its parent: the explicit one, else the next free one in
         // processing order. -1 for a root, or when the parent has no port left.
         std::vector<int> assignedPorts() const;
 
-        // Empty when the wiring can be simulated, else why not.
+        // Empty when the wiring makes sense, else why not. A slave may still be unplugged.
         std::string validate() const;
+        // Empty when it can also be simulated: every slave reached from the master.
+        std::string launchable() const;
+
+        // Take the slave out. The ones plugged into it are left unplugged.
+        void remove(int node);
+        // Put a cable between two ports, in place of the ones they have. Each slave then hangs off the side that
+        // leads to the master. False, and nothing changes, when the slaves would form a loop.
+        bool connect(SimPort a, SimPort b);
+        // Port in use: the slave's entry, a child, or the ring.
+        bool portUsed(int node, int port) const;
 
         // Write down the port every slave hangs off, so editing one slave never moves another's cable.
         void freezePorts();
