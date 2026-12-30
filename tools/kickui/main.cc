@@ -23,12 +23,11 @@
 
 #include "BusProtocol.h"
 #include "BusSession.h"
-#include "EtherCATPanel.h"
 #include "EventLog.h"
 #include "FoePanel.h"
 #include "MotorPanel.h"
 #include "Panel.h"
-#include "PdoValuesPanel.h"
+#include "ProcessDataPanel.h"
 #include "PrivilegeHelper.h"
 #include "SdoPanel.h"
 #include "SimGraph.h"
@@ -2706,9 +2705,8 @@ namespace kickcat::kickui
         {
             std::vector<std::unique_ptr<Panel>> panels;
             panels.push_back(std::make_unique<MotorPanel>());
-            panels.push_back(std::make_unique<EtherCATPanel>());
-            panels.push_back(std::make_unique<PdoValuesPanel>());
             panels.push_back(std::make_unique<SdoPanel>());
+            panels.push_back(std::make_unique<ProcessDataPanel>());
             panels.push_back(std::make_unique<FoePanel>());
             return panels;
         }

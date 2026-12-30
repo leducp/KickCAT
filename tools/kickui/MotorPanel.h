@@ -24,6 +24,7 @@ namespace kickcat::kickui
         void driveCard(BusSession& session, Device const& device, MotorControl* motor, DriveFeedback const& fb);
         void modeCard(MotorControl* motor, DriveFeedback const& fb);
         void setpointCard(MotorControl* motor, DriveFeedback const& fb);
+        void layoutCard(BusSession& session, Device& device);
         void mappingCard(BusSession& session);
         void unitsCard(MotorControl* motor, DriveFeedback const& fb);
         void chartCard();

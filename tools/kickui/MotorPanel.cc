@@ -14,6 +14,7 @@
 
 #include "BusSession.h"
 #include "BusProtocol.h"
+#include "PdoLayout.h"
 #include "Theme.h"
 
 namespace kickcat::kickui
@@ -263,6 +264,7 @@ namespace kickcat::kickui
         driveCard(session, device, motor, fb);
         modeCard(motor, fb);
         setpointCard(motor, fb);
+        layoutCard(session, device);
         mappingCard(session);
         unitsCard(motor, fb);
         ImGui::EndGroup();
@@ -613,6 +615,50 @@ namespace kickcat::kickui
             return;
         }
         sendSource(motor, fb, SetpointSource::Manual);
+    }
+
+    void MotorPanel::layoutCard(BusSession& session, Device& device)
+    {
+        beginCard("##layout", column_);
+        if (not fold("PDO layout"))
+        {
+            endCard();
+            return;
+        }
+        PdoScan const scan = pdoLayout(session, device);
+        PdoMapping const& mapping = scan.mapping;
+        if ((not pdoLayoutMissing(session, device, scan)) and ImGui::BeginTable("##entries", 5, ImGuiTableFlags_SizingFixedFit | ImGuiTableFlags_BordersInnerH))
+        {
+            ImGui::TableSetupColumn("Dir");
+            ImGui::TableSetupColumn("Object");
+            ImGui::TableSetupColumn("Name", ImGuiTableColumnFlags_WidthStretch);
+            ImGui::TableSetupColumn("Bit");
+            ImGui::TableSetupColumn("Bits");
+            ImGui::TableHeadersRow();
+            auto rows = [&device](char const* direction, std::vector<PdoEntry> const& entries)
+            {
+                int bit = 0;
+                for (PdoEntry const& e : entries)
+                {
+                    ImGui::TableNextRow();
+                    ImGui::TableNextColumn();
+                    muted(direction);
+                    ImGui::TableNextColumn();
+                    ImGui::Text("0x%04X:%02X", e.index, e.sub);
+                    ImGui::TableNextColumn();
+                    ImGui::TextUnformatted(objectName(device, e.index, e.sub).c_str());
+                    ImGui::TableNextColumn();
+                    ImGui::Text("%d", bit);
+                    ImGui::TableNextColumn();
+                    ImGui::Text("%u", e.bits);
+                    bit += e.bits;
+                }
+            };
+            rows("Out", mapping.rx);
+            rows("In", mapping.tx);
+            ImGui::EndTable();
+        }
+        endCard();
     }
 
     void MotorPanel::mappingCard(BusSession& session)

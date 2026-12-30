@@ -2,12 +2,12 @@
 add_executable(kickui
     main.cc
     BusSession.cc
-    EtherCATPanel.cc
     EventLog.cc
     FoePanel.cc
     MotorPanel.cc
-    PdoValuesPanel.cc
+    PdoLayout.cc
     PrivilegeHelper.cc
+    ProcessDataPanel.cc
     Profile.cc
     SdoPanel.cc
     SimGraph.cc

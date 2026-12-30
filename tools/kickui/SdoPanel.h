@@ -14,7 +14,7 @@ namespace kickcat::kickui
     class SdoPanel : public Panel
     {
     public:
-        char const* title() const override { return "SDO & Dictionary"; }
+        char const* title() const override { return "Dictionary"; }
         bool appliesTo(Device const& device) const override;
         void render(BusSession& session, Device& device) override;
 

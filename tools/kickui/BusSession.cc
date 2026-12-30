@@ -665,6 +665,17 @@ namespace kickcat::kickui
                     // init), independent of any mailbox: a mailboxless I/O terminal
                     // (e.g. EL1004) is still mappable via its fixed SII PDO.
                     dev.sii_pdo = (not slave.sii.TxPDO.empty()) or (not slave.sii.RxPDO.empty());
+                    dev.has_dc  = slave.isDCSupport();
+                    for (auto const* pdos : {&slave.sii.RxPDO, &slave.sii.TxPDO})
+                    {
+                        for (auto const& pdo : *pdos)
+                        {
+                            for (auto const& entry : pdo.entries)
+                            {
+                                dev.entry_names[{entry.index, entry.subindex}] = slave.sii.getString(entry.name);
+                            }
+                        }
+                    }
 
                     // The CiA profile is the low word of the device-type object (0x1000).
                     if (dev.has_coe)
@@ -745,6 +756,15 @@ namespace kickcat::kickui
     void BusSession::update()
     {
         drainEvents();   // apply discrete bus->UI results before the frame reads them
+
+        if (was_operating_ != isOperatingAny())
+        {
+            was_operating_ = isOperatingAny();
+            for (auto& scan : pdo_scans_)
+            {
+                scan.second.stale = true;
+            }
+        }
 
         if (detecting_ and detect_done_)
         {
@@ -2527,6 +2547,7 @@ namespace kickcat::kickui
         auto& s = pdo_scans_[slave_index];   // UI thread
         if (s.running) { return; }
         s.running = true;
+        s.stale   = false;
         SdoCommand cmd;
         cmd.kind        = SdoCommand::Kind::ReadMapping;
         cmd.slave_index = slave_index;
