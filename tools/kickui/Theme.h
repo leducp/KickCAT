@@ -3,6 +3,9 @@
 
 #include <array>
 #include <cstdint>
+#include <initializer_list>
+#include <string>
+#include <vector>
 
 #include "imgui.h"
 
@@ -59,10 +62,6 @@ namespace kickcat::kickui
 
     ImU32 toneColor(Tone tone);
 
-    // Beginner/Expert gates detail, never behaviour or whole pages.
-    void setExpert(bool expert, bool changed);
-    bool expert();
-
     enum class Look
     {
         plain,
@@ -81,6 +80,7 @@ namespace kickcat::kickui
     void endGreyed(char const* reason);
 
     void alignRight(float width);
+    std::string elided(char const* text, float width);   // cut with "..." to fit
     void dot(Tone tone);
     void dot(ImU32 color);
     bool pill(char const* text, Tone tone, bool clickable = false);
@@ -93,13 +93,27 @@ namespace kickcat::kickui
     void pageHeader(char const* title, char const* lead);
     void section(char const* title, char const* aside = nullptr);
     void row(char const* label, bool off = false);
-    // Closed in Beginner mode and open in Expert mode, until the user toggles it. Its content needs no pop.
-    bool advanced(char const* id, char const* label = "Advanced");
+    // A section closed until the user opens it. Its content needs no pop.
+    bool fold(char const* label);
 
     // A colored box around what is drawn between begin and end, as wide as the window or as its content.
     void beginBox(Tone tone, bool full_width = true);
     void endBox();
     void info(char const* text);
+
+    // A panel around what is drawn between begin and end, as high as its content. Width 0 fills the line.
+    void beginCard(char const* id, float width = 0.0f);
+    void endCard();
+
+    struct Curve
+    {
+        ImU32 color;
+        std::vector<float> const& values;
+    };
+    // The last capacity samples of each curve, the newest on the right, with the scale on the left.
+    void chart(float height, std::size_t capacity, std::initializer_list<Curve> curves);
+    // A colored square with its label, to name a curve.
+    void legend(char const* label, ImU32 color);
 
     template<typename E>
     struct Choice

@@ -16,7 +16,7 @@ namespace kickcat::kickui
     {
     public:
         // True when the wiring or a position changed this frame.
-        bool render(SimScene& scene, bool editable, bool expert);
+        bool render(SimScene& scene, bool editable);
 
         // Forget a refused re-plug's message, e.g. when another scene is loaded.
         void clearMessage() { error_.clear(); }
