@@ -1126,234 +1126,281 @@ namespace kickcat::kickui
 
         // Live frame-timing of the running simulator: min/max/avg of the last
         // window plus a sparkline of the per-window average over time.
-        void renderSimStats()
+        void simTiming(float width)
         {
+            beginCard("##sim_timing", width);
+            muted("Frame timing");
             if (not sim_has_stats_)
             {
-                ImGui::TextDisabled("frame timing: waiting for first window...");
+                note("Measured while the simulator serves frames.");
+                endCard();
                 return;
             }
-
             double const min_us = sim_last_stats_.min_ns / 1000.0;
             double const max_us = sim_last_stats_.max_ns / 1000.0;
-            double const avg_us = sim_last_stats_.avg_ns / 1000.0;
-            ImGui::Text("frame timing (n=%llu)", static_cast<unsigned long long>(sim_last_stats_.window));
-            ImGui::Text("  min %.1f  max %.1f  avg %.1f us  (jitter +/-%.1f)",
-                        min_us, max_us, avg_us, (max_us - min_us) / 2.0);
-
+            row("Average");
+            ImGui::Text("%.1f us", sim_last_stats_.avg_ns / 1000.0);
+            row("Min / max");
+            ImGui::Text("%.1f / %.1f us", min_us, max_us);
+            row("Jitter");
+            ImGui::Text("+/- %.1f us", (max_us - min_us) / 2.0);
             if (not sim_avg_history_.empty())
             {
-                char overlay[32];
-                std::snprintf(overlay, sizeof(overlay), "avg %.0f us", avg_us);
-                ImGui::PlotLines("##sim_avg", sim_avg_history_.data(),
-                                 static_cast<int>(sim_avg_history_.size()),
-                                 0, overlay, FLT_MAX, FLT_MAX, ImVec2(px(220.0f), px(40.0f)));
+                ImGui::PlotLines("##sim_avg", sim_avg_history_.data(), static_cast<int>(sim_avg_history_.size()),
+                                 0, nullptr, FLT_MAX, FLT_MAX, ImVec2(-FLT_MIN, px(40.0f)));
             }
+            endCard();
         }
 
-        void renderSimulator()
+        void loadScene(std::string const& path)
         {
-            pageHeader("Simulator", "An emulated bus with no hardware: launch it, then connect through the tap:client interface.");
+            std::snprintf(sim_scene_path_, sizeof(sim_scene_path_), "%s", path.c_str());
+            sim_scene_ok_ = scene_.load(sim_scene_path_, sim_scene_msg_);
+            scene_dirty_  = scene_dirty_ and not sim_scene_ok_;
+            sim_graph_.clearMessage();
+        }
 
-            bool running = sim_proc_.running();
-            // Frozen only while the sim is running (you can't reconfigure a live
-            // sim). Once stopped, the config is editable again even if a stale
-            // session is still up -- launchSimulator() refuses while connected.
+        void saveScene()
+        {
+            sim_scene_ok_ = scene_.save(sim_scene_path_, sim_scene_msg_);
+            scene_dirty_  = scene_dirty_ and not sim_scene_ok_;
+        }
+
+        void sceneCard(bool running)
+        {
+            beginCard("##scene");
+            muted("Scene");
+            ImGui::SameLine();
+            std::string ring = "Cable redundancy off";
+            ImU32 ink = color::MUTED;
+            if (scene_.redundant())
+            {
+                ring = "Cable redundancy: ring closed on S" + std::to_string(scene_.ring_slave) + " port " + std::to_string(scene_.ring_port);
+                ink  = color::OK;
+            }
+            ImGui::TextColored(vec(ink), "%s", ring.c_str());
+
+            std::string name = std::filesystem::path(sim_scene_path_).filename().string();
+            if (scene_dirty_)
+            {
+                name += ", unsaved changes";
+            }
+            ImGui::SameLine();
+            alignRight(ImGui::CalcTextSize(name.c_str()).x + ImGui::CalcTextSize("Load...SaveSave as...").x + px(42.0f) + 3.0f * ImGui::GetStyle().ItemSpacing.x);
+            ImU32 name_ink = color::MUTED;
+            if (scene_dirty_)
+            {
+                name_ink = color::WARN;
+            }
+            ImGui::TextColored(vec(name_ink), "%s", name.c_str());
+            ImGui::SetItemTooltip("%s", sim_scene_path_);
+            char const* locked = nullptr;
+            if (running or session_.isConnected() or session_.isConnecting())
+            {
+                locked = "Stop the simulator and disconnect first: another scene would not match the running one";
+            }
+            ImGui::SameLine();
+            if (smallButton("Load...", Look::plain, locked))
+            {
+                auto const chosen = pfd::open_file("Load a simulator scene", dialogStartDir(sim_scene_path_),
+                                                   {"Scene files", "*.txt", "All files", "*"}).result();
+                if (not chosen.empty())
+                {
+                    loadScene(relativeToCwd(chosen[0]));
+                }
+            }
+            ImGui::SameLine();
+            if (smallButton("Save"))
+            {
+                saveScene();
+            }
+            ImGui::SameLine();
+            if (smallButton("Save as..."))
+            {
+                std::string const chosen = pfd::save_file("Save the simulator scene", dialogStartDir(sim_scene_path_) + "/" + std::filesystem::path(sim_scene_path_).filename().string(),
+                                                          {"Scene files", "*.txt", "All files", "*"}).result();
+                if (not chosen.empty())
+                {
+                    std::snprintf(sim_scene_path_, sizeof(sim_scene_path_), "%s", relativeToCwd(chosen).c_str());
+                    saveScene();
+                }
+            }
+            if (not sim_scene_msg_.empty())
+            {
+                ImVec4 shade = COLOR_GREEN;
+                if (not sim_scene_ok_)
+                {
+                    shade = COLOR_RED;
+                }
+                ImGui::TextColored(shade, "%s", sim_scene_msg_.c_str());
+            }
+
             if (sim_graph_.render(scene_, simHooks()))
             {
                 scene_dirty_ = true;
+                sim_scene_msg_.clear();
+            }
+            endCard();
+        }
+
+        void slavesCard(bool running, float width)
+        {
+            beginCard("##sim_slaves", width);
+            char const* locked = nullptr;
+            if (running)
+            {
+                locked = "Stop the simulator to change its slaves";
             }
             ImGui::BeginDisabled(running);
-
-            // The same wiring as rows: config, and what each slave is plugged into.
-            std::vector<int> ports = scene_.assignedPorts();
-            for (int i = 0; i < static_cast<int>(scene_.slaves.size()); ++i)
+            std::vector<int> const ports = scene_.assignedPorts();
+            if (ImGui::BeginTable("##slaves", 3, ImGuiTableFlags_BordersInnerH | ImGuiTableFlags_SizingFixedFit))
             {
-                ImGui::PushID(i);
-                SimSlave& s = scene_.slaves[i];
-                ImGui::AlignTextToFramePadding();
-                ImGui::Text("S%d", i);
-                ImGui::SameLine();
-                ImGui::SetNextItemWidth(px(150.0f));
-                if (ImGui::InputText("##cfg", s.config, sizeof(s.config)))
+                ImGui::TableSetupColumn("Slave");
+                ImGui::TableSetupColumn("Configuration", ImGuiTableColumnFlags_WidthStretch);
+                ImGui::TableSetupColumn("Plugged into", ImGuiTableColumnFlags_WidthFixed, px(120.0f));
+                ImGui::TableHeadersRow();
+                for (int i = 0; i < static_cast<int>(scene_.slaves.size()); ++i)
                 {
-                    scene_dirty_ = true;
-                }
-                ImGui::SameLine();
-                if (ImGui::Button("..."))
-                {
-                    auto sel = pfd::open_file("Select slave config", dialogStartDir(s.config),
-                                              {"Slave config", "*.json", "All files", "*"}).result();
-                    if (not sel.empty())
+                    SimSlave& s = scene_.slaves[i];
+                    ImGui::PushID(i);
+                    ImGui::TableNextRow();
+                    ImGui::TableNextColumn();
+                    ImGui::AlignTextToFramePadding();
+                    ImGui::Text("S%d", i);
+                    ImGui::TableNextColumn();
+                    ImGui::SetNextItemWidth(-px(34.0f));
+                    if (ImGui::InputText("##config", s.config, sizeof(s.config)))
                     {
-                        std::string chosen = relativeToCwd(sel[0]);
-                        std::snprintf(s.config, sizeof(s.config), "%s", chosen.c_str());
                         scene_dirty_ = true;
                     }
-                }
-
-                ImGui::SameLine();
-                ImGui::SetNextItemWidth(px(130.0f));
-                std::string parent_label = "master";
-                if (s.parent >= 0)
-                {
-                    parent_label = "S" + std::to_string(s.parent);
-                    if (ports[i] >= 0)
-                    {
-                        parent_label += " port " + std::to_string(ports[i]);
-                    }
-                }
-                // The master only for the root: making another slave the root is a drag on the graph.
-                if (ImGui::BeginCombo("##parent", parent_label.c_str()))
-                {
-                    if (s.parent < 0)
-                    {
-                        ImGui::Selectable("master", true);
-                    }
-                    for (int p = 0; p < static_cast<int>(scene_.slaves.size()); ++p)
-                    {
-                        bool const current = (s.parent == p);
-                        if (scene_.isInBranch(p, i) or ((s.parent < 0) and not current))
-                        {
-                            continue;   // into its own branch would loop the wiring; a root keeps the master
-                        }
-                        if (not current and (scene_.freePort(p) < 0))
-                        {
-                            continue;
-                        }
-                        std::string lbl = "S" + std::to_string(p);
-                        if (ImGui::Selectable(lbl.c_str(), current) and not current)
-                        {
-                            s.parent      = p;
-                            s.parent_port = scene_.freePort(p);
-                            scene_.freezePorts();
-                            scene_dirty_  = true;
-                        }
-                    }
-                    ImGui::EndCombo();
-                }
-                if ((s.parent >= 0) and (ports[i] < 0))
-                {
+                    ImGui::SetItemTooltip("%s", s.config);
                     ImGui::SameLine();
-                    ImGui::TextColored(COLOR_RED, "S%d has no free port left", s.parent);
+                    if (ImGui::Button("..."))
+                    {
+                        auto const chosen = pfd::open_file("Select slave config", dialogStartDir(s.config),
+                                                           {"Slave config", "*.json", "All files", "*"}).result();
+                        if (not chosen.empty())
+                        {
+                            std::snprintf(s.config, sizeof(s.config), "%s", relativeToCwd(chosen[0]).c_str());
+                            scene_dirty_ = true;
+                        }
+                    }
+                    ImGui::TableNextColumn();
+                    ImGui::AlignTextToFramePadding();
+                    if (s.parent == SimSlave::UNPLUGGED)
+                    {
+                        ImGui::TextColored(COLOR_YELLOW, "unplugged");
+                    }
+                    else if (s.parent == SimSlave::MASTER)
+                    {
+                        ImGui::TextUnformatted("Master");
+                    }
+                    else
+                    {
+                        ImGui::Text("S%d port %d", s.parent, ports[i]);
+                    }
+                    if (s.entry_port != 0)
+                    {
+                        ImGui::TextColored(COLOR_YELLOW, "by its port %d", s.entry_port);
+                    }
+                    ImGui::PopID();
                 }
-                if (s.entry_port != 0)
-                {
-                    ImGui::SameLine();
-                    ImGui::TextColored(COLOR_YELLOW, "entered through port %d", s.entry_port);
-                }
-                ImGui::PopID();
+                ImGui::EndTable();
             }
+            ImGui::EndDisabled();
 
-            // A new slave chains off the last one, else off the first slave with a free port.
-            int add_parent = -1;
-            for (int p = static_cast<int>(scene_.slaves.size()) - 1; p >= 0; --p)
+            // A new slave chains off the last one that has a free port.
+            int parent = -1;
+            for (int p = static_cast<int>(scene_.slaves.size()) - 1; (p >= 0) and (parent < 0); --p)
             {
                 if (scene_.freePort(p) >= 0)
                 {
-                    add_parent = p;
-                    break;
+                    parent = p;
                 }
             }
-            char const* add_reason = nullptr;
-            if (add_parent < 0)
+            char const* add_reason = locked;
+            if ((add_reason == nullptr) and (parent < 0))
             {
                 add_reason = "No slave has a free port left";
             }
-            if (button("Add slave", Look::plain, add_reason))
+            if (smallButton("Add slave", Look::plain, add_reason, "At the end of the line. Right click the scene to add one unplugged"))
             {
-                SimSlave s;
-                s.parent      = add_parent;
-                s.parent_port = scene_.freePort(add_parent);
-                scene_.slaves.push_back(s);
-                scene_.freezePorts();
+                SimSlave added;
+                std::snprintf(added.config, sizeof(added.config), "%s", scene_.slaves.back().config);
+                added.parent      = parent;
+                added.parent_port = scene_.freePort(parent);
+                scene_.slaves.push_back(added);
                 scene_dirty_ = true;
             }
             ImGui::SameLine();
-            ImGui::BeginDisabled(scene_.slaves.size() <= 1);
-            if (ImGui::Button("Remove slave"))
+            char const* remove_reason = locked;
+            if ((remove_reason == nullptr) and (scene_.slaves.size() <= 1))
+            {
+                remove_reason = "A scene has at least one slave";
+            }
+            if (smallButton("Remove last", Look::plain, remove_reason))
             {
                 scene_.remove(static_cast<int>(scene_.slaves.size()) - 1);
                 scene_dirty_ = true;
             }
-            ImGui::EndDisabled();
+            endCard();
+        }
 
-            ImGui::EndDisabled();
-
-            // Save/load the editor scene. Save is read-only, so it stays enabled
-            // while the sim runs (snapshot the live config); Load would desync the
-            // editor from the running sim, so it is gated like the rest.
-            // The text field holds the path; "Browse..." fills it via a dialog,
-            // and Save/Load act on whatever it holds.
-            bool const load_gated = (running or session_.isConnected() or session_.isConnecting());
-            ImGui::SetNextItemWidth(px(170.0f));
-            ImGui::InputText("scene", sim_scene_path_, sizeof(sim_scene_path_));
+        void renderSimulator()
+        {
+            bool const running = sim_proc_.running();
+            heading("Simulator");
             ImGui::SameLine();
-            if (ImGui::Button("...##scene"))
-            {
-                auto sel = pfd::open_file("Select simulator scene", dialogStartDir(sim_scene_path_),
-                                          {"Scene files", "*.txt", "All files", "*"}).result();
-                if (not sel.empty())
-                {
-                    std::string chosen = relativeToCwd(sel[0]);
-                    std::snprintf(sim_scene_path_, sizeof(sim_scene_path_), "%s", chosen.c_str());
-                    // Picking a scene means you want it loaded -- do it now (unless a live
-                    // sim/session would desync). The Load button stays for a typed/edited path.
-                    if (not load_gated)
-                    {
-                        sim_scene_ok_ = scene_.load(sim_scene_path_, sim_scene_msg_);
-                        scene_dirty_  = scene_dirty_ and not sim_scene_ok_;
-                        sim_graph_.clearMessage();
-                    }
-                }
-            }
-            ImGui::SameLine();
-            if (ImGui::Button("Save"))
-            {
-                sim_scene_ok_ = scene_.save(sim_scene_path_, sim_scene_msg_);
-                scene_dirty_  = scene_dirty_ and not sim_scene_ok_;
-            }
-            ImGui::SameLine();
-            ImGui::BeginDisabled(load_gated);
-            if (ImGui::Button("Load"))
-            {
-                sim_scene_ok_ = scene_.load(sim_scene_path_, sim_scene_msg_);
-                scene_dirty_  = scene_dirty_ and not sim_scene_ok_;
-                sim_graph_.clearMessage();
-            }
-            ImGui::EndDisabled();
-            if (load_gated and ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled))
-            {
-                ImGui::SetTooltip("Load is disabled while a simulator is running or a bus is\n"
-                                  "connected (it would desync the editor). Stop/disconnect first.");
-            }
-            if (scene_dirty_)
-            {
-                ImGui::SameLine();
-                ImGui::AlignTextToFramePadding();
-                ImGui::TextColored(COLOR_YELLOW, "unsaved changes");
-            }
-            if (not sim_scene_msg_.empty())
-            {
-                ImVec4 col = COLOR_GREEN;
-                if (not sim_scene_ok_) { col = COLOR_RED; }
-                ImGui::TextColored(col, "%s", sim_scene_msg_.c_str());
-            }
-
             if (running)
             {
-                ImGui::TextColored(COLOR_GREEN, "Simulator running (pid %d)", sim_proc_.pid());
-                renderSimStats();
-                if (ImGui::Button("Stop simulator")) { stopSimulator(); }
+                pill("Running", Tone::ok);
+                ImGui::SetItemTooltip("Process %d", sim_proc_.pid());
             }
             else
             {
-                if (ImGui::Button("Launch simulator")) { launchSimulator(); }
+                pill("Stopped", Tone::idle);
             }
+            ImGui::SameLine();
+            alignRight(ImGui::CalcTextSize("Launch simulator").x + 2.0f * ImGui::GetStyle().FramePadding.x);
+            if (running)
+            {
+                if (button("Stop simulator", Look::stop))
+                {
+                    stopSimulator();
+                }
+            }
+            else
+            {
+                std::string why = scene_.launchable();
+                if (session_.isConnected() or session_.isConnecting())
+                {
+                    why = "Disconnect from the bus first";
+                }
+                char const* reason = nullptr;
+                if (not why.empty())
+                {
+                    reason = why.c_str();
+                }
+                if (button("Launch simulator", Look::go, reason))
+                {
+                    launchSimulator();
+                }
+            }
+            note("An emulated bus with no hardware. Connect to it through the tap:client interface.");
             if (not sim_error_.empty())
             {
-                ImGui::TextColored(COLOR_YELLOW, "%s", sim_error_.c_str());
+                beginBox(Tone::bad);
+                ImGui::TextUnformatted(sim_error_.c_str());
+                endBox();
             }
+
+            sceneCard(running);
+            float const gap = px(14.0f);
+            float const total = ImGui::GetContentRegionAvail().x;
+            float const left = (total - gap) * 0.66f;
+            slavesCard(running, left);
+            ImGui::SameLine(0.0f, gap);
+            simTiming(total - gap - left);
         }
 #endif
 
