@@ -84,3 +84,24 @@ TEST(Diagnostics, get_topology)
     setOpenPorts(slaves[4], {});
     ASSERT_THROW(getTopology(slaves), Error);
 }
+
+
+TEST(Diagnostics, get_topology_of_a_ring_closed_on_a_branch)
+{
+    // 0 - 1 - 2 - redundancy port
+    //     |
+    //     3 - 4
+    std::vector<Slave> slaves(5);
+    for (uint16_t i = 0; i < 5; ++i)
+    {
+        slaves[i].address = i;
+    }
+    setOpenPorts(slaves[0], {0, 1});
+    setOpenPorts(slaves[1], {0, 1, 3});
+    setOpenPorts(slaves[2], {0, 1});
+    setOpenPorts(slaves[3], {0, 1});
+    setOpenPorts(slaves[4], {0});
+
+    std::unordered_map<uint16_t, uint16_t> const expected{{0, 0}, {1, 0}, {2, 1}, {3, 1}, {4, 3}};
+    ASSERT_EQ(expected, getTopology(slaves, 3));
+}
