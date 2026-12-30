@@ -57,6 +57,7 @@ namespace kickcat::kickui
     struct PdoScan
     {
         bool       running = false;
+        bool       stale   = true;    // never read, or the loop started or stopped since: it may have been rewritten
         PdoMapping mapping;
     };
 
@@ -144,6 +145,8 @@ namespace kickcat::kickui
         bool            has_foe      = false;  // FoE mailbox (file transfer)
         bool            has_eoe      = false;  // EoE mailbox (Ethernet over EtherCAT)
         bool            sii_pdo      = false;  // SII declares process data (TxPDO/RxPDO); mappable without CoE
+        bool            has_dc       = false;  // distributed clocks
+        std::map<std::pair<uint16_t, uint8_t>, std::string> entry_names;  // PDO entries named by the SII
         Profile         detected_profile = Profile::Unknown;  // discovered (see profileFromCoeDeviceType)
         // ESC_CONFIG (0x141) bit 0: device emulation, AL status mirrors AL control.
         // The master's ERROR_ACK request bit echoes back as a phantom error
@@ -535,6 +538,7 @@ namespace kickcat::kickui
         // index; UI-thread-only, fed by drainEvents()).
         std::map<int, std::string> state_errors_;   // last state-change error per slave
         std::map<int, PdoScan>     pdo_scans_;
+        bool was_operating_ = false;
         std::map<int, OdScan>      od_scans_;
         std::map<int, FoeTransfer>          foe_transfers_;
         std::map<int, std::vector<uint8_t>> foe_files_;

@@ -12,7 +12,7 @@ namespace kickcat::kickui
     class FoePanel : public Panel
     {
     public:
-        char const* title() const override { return "Files (FoE)"; }
+        char const* title() const override { return "Files"; }
         bool appliesTo(Device const& device) const override;
         void render(BusSession& session, Device& device) override;
 
