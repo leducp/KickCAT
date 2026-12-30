@@ -151,7 +151,7 @@ image -- `esi` or `eeprom`:
 | `eeprom`       | string | Path to a raw EEPROM `.bin` (alternative to `esi`).                |
 | `coe_xml`      | string | With `eeprom`: optional CoE dictionary XML for the mailbox.        |
 | `station_alias`| uint16 | Program the station alias (SII word 4 with its CRC, register 0x0012). |
-| `sii_order_code_first` | bool | With `esi`: register the order code (device type) as SII string #1, before the device name, as many real devices do (default `false`). |
+| `sii_order_code_first` | bool | With `esi`: register the order code (device type) as SII string #1, before the device name, as many real devices do (default `false`). No effect when the ESI already ships a full EEPROM image (`Eeprom/Data`). |
 | `dc_always_locked` | bool | Each DC system time write snaps the local time onto the master time and 0x092C reports 0, instead of running the time control loop. For hosts whose frame latency jitter prevents the lock some masters wait for (default `false`). |
 | `foe_dir`      | string | Serve FoE from this directory (relative to the config dir). The SII must advertise FoE. |
 | `foe_password` | uint32 | With `foe_dir`: password required by every transfer; `0` (default) accepts any. |
