@@ -37,6 +37,7 @@ namespace kickcat::kickui
         bool     enabled           = false;
         bool     faulted           = false;
         bool     operational       = false;
+        int      canceled_enable   = 0;      // MotorCmd::enable_count of the last Enable dropped by the bus actor
     };
 
     // One mapped PDO entry (which object/subindex, and its bit length).
@@ -155,12 +156,16 @@ namespace kickcat::kickui
     struct MotorCmd
     {
         bool   enable       = false;
+        int    enable_count = 0;     // one per Enable: a fault or a lost bus cancels the last one
         int    target_state = static_cast<int>(State::SAFE_OP);
         int    mode         = static_cast<int>(CoE::CiA::DS402::control::POSITION_CYCLIC);
         int    source       = static_cast<int>(SetpointSource::Manual);
+        bool   hold          = true; // stay where the drive is when this is asked, manual_target is ignored
         double manual_target = 0.0;
         double manual_ramp   = 0.0;  // unit/s toward manual_target; <=0 = step
-        double jog_rate      = 0.0;
+        double jog_rate      = 0.0;  // to be sent again while it lasts: it expires
+        nanoseconds jog_at{0};       // when it was last sent
+        double jog_ramp      = 0.0;  // unit/s toward jog_rate; <=0 = step
         int    gen_wave      = static_cast<int>(Waveform::Sine);
         double gen_amp       = 0.0;
         double gen_freq      = 0.0;

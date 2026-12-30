@@ -1,23 +1,54 @@
 #ifndef KICKCAT_TOOLS_KICKUI_MOTOR_PANEL_H
 #define KICKCAT_TOOLS_KICKUI_MOTOR_PANEL_H
 
+#include <vector>
+
 #include "Panel.h"
 
 namespace kickcat::kickui
 {
+    enum class SetpointSource;
     struct DriveFeedback;
+    struct OperateConfig;
+    class MotorControl;
 
     // DS402 drive control: bring-up, state machine, jog/step, motion generator.
     class MotorPanel : public Panel
     {
     public:
-        char const* title() const override { return "Control"; }
+        char const* title() const override { return "Motor"; }
         bool appliesTo(Device const& device) const override;
         void render(BusSession& session, Device& device) override;
 
     private:
-        void renderSetup(BusSession& session, Device& device, bool units_ok);
-        void renderControl(BusSession& session, Device& device);
+        void driveCard(BusSession& session, Device const& device, MotorControl* motor, DriveFeedback const& fb);
+        void modeCard(MotorControl* motor, DriveFeedback const& fb);
+        void setpointCard(MotorControl* motor, DriveFeedback const& fb);
+        void mappingCard(BusSession& session);
+        void unitsCard(MotorControl* motor, DriveFeedback const& fb);
+        void chartCard();
+        void feedbackCard(DriveFeedback const& fb, bool live);
+
+        void manualSetpoint(MotorControl* motor, DriveFeedback const& fb);
+        void jogSetpoint(MotorControl* motor, DriveFeedback const& fb);
+        void generatorSetpoint(MotorControl* motor, DriveFeedback const& fb);
+        void sendSource(MotorControl* motor, DriveFeedback const& fb, SetpointSource source);
+        // The drive stays where it is until a new setpoint is given.
+        void hold(MotorControl* motor, DriveFeedback const& fb, SetpointSource source);
+        // Enabled, or on its way.
+        bool energized(MotorControl* motor, DriveFeedback const& fb) const;
+
+        // The stored config follows the fields while the loop is stopped, so the bring-up
+        // always uses what is on screen.
+        void syncConfig(BusSession& session, Device& device);
+        bool unitsValid() const;
+        bool mappingValid() const;
+        OperateConfig config() const;
+
+        // Hold the drive when it leaves OP, seed its setpoint when it is back.
+        void followOperational(MotorControl* motor, DriveFeedback const& fb);
+        double actualValue(DriveFeedback const& fb) const;
+        void sample(DriveFeedback const& fb);
 
         // Safe Manual setpoint for the current mode: hold actual position in CSP,
         // zero (stop) in velocity/torque modes (different units per mode).
@@ -32,17 +63,13 @@ namespace kickcat::kickui
         char  rx_pdo_buf_[12] = "0x1600";
         char  tx_pdo_buf_[12] = "0x1A00";
 
-        // Snapshot of the fields at the last "Include in mapping" click, to warn
-        // when the shown values have drifted from what was actually included
-        // (editing a field does nothing until it is re-included).
-        bool  applied_               = false;
-        int   applied_mode_index_    = 0;
-        int   applied_padding_index_ = 0;
-        float applied_ticks_per_rev_ = 0.0f;
-        float applied_gear_ratio_    = 0.0f;
-        float applied_rated_torque_  = 0.0f;
-        char  applied_rx_pdo_[12]    = "";
-        char  applied_tx_pdo_[12]    = "";
+        float column_ = 0.0f;       // width of the column being drawn
+        bool  loaded_ = false;      // the fields were filled from the stored config
+
+        // Target and actual value of the active mode, for the curve.
+        std::vector<float> target_history_;
+        std::vector<float> actual_history_;
+        double next_sample_at_ = 0.0;
 
         // Setpoint controls.
         int   source_index_ = 0;    // 0=Manual, 1=Jog, 2=Generator
@@ -50,7 +77,6 @@ namespace kickcat::kickui
         float ramp_rate_     = 1.0f; // manual slew rate (unit/s); 0 = step
         float jog_rate_      = 1.0f;
         float jog_accel_     = 5.0f; // jog ramp (unit/s^2); 0 = step to rate
-        float jog_current_   = 0.0f; // currently-commanded jog rate (ramped)
         int   wave_index_    = 0;    // 0=Sine, 1=Step, 2=Triangle
         float gen_amp_       = 0.5f;
         float gen_freq_      = 0.5f;
@@ -60,16 +86,6 @@ namespace kickcat::kickui
         // True once the setpoint fields have been synced to the live position for
         // the current operation (cleared when the drive leaves OP).
         bool  synced_ = false;
-
-        // Last values pushed to the bus actor; verbs are submitted on change only.
-        int   sent_source_  = -1;
-        float sent_ramp_    = -1.0f;   // ramp is clamped >= 0, so -1 = nothing sent yet
-        float sent_jog_     = 0.0f;
-        int   sent_wave_    = -1;
-        float sent_amp_     = 0.0f;
-        float sent_freq_    = 0.0f;
-        float sent_goffset_ = 0.0f;
-        bool  hold_sent_    = false;   // the leave-OP stop command went out
     };
 }
 

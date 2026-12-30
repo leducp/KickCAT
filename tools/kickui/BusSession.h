@@ -78,22 +78,21 @@ namespace kickcat::kickui
 
         explicit MotorControl(int slave_index) : slave_index_(slave_index) {}
 
-        void enable(bool on)                              { cmd_.enable = on; submit(); }
-        void setSetpointSource(SetpointSource s)          { cmd_.source = static_cast<int>(s); submit(); }
-        void setManualTarget(double v)                    { cmd_.manual_target = v; submit(); }
-        void setManualRampRate(double rate)               { cmd_.manual_ramp = rate; submit(); }
-        void setJog(double signed_rate)                   { cmd_.jog_rate = signed_rate; submit(); }
-        void setGenerator(Waveform w, double amplitude, double frequency, double offset)
+        // The drive holds its position once energized.
+        void enable()
         {
-            cmd_.gen_wave   = static_cast<int>(w);
-            cmd_.gen_amp    = amplitude;
-            cmd_.gen_freq   = frequency;
-            cmd_.gen_offset = offset;
+            cmd_.enable        = true;
+            cmd_.enable_count += 1;
+            cmd_.hold          = true;
             submit();
         }
+        void disable()                                    { cmd_.enable = false; submit(); }
+        void setManualTarget(double v)                    { cmd_.manual_target = v; cmd_.hold = false; submit(); }
+        void setManualRampRate(double rate)               { cmd_.manual_ramp = rate; submit(); }
         // Apply several fields atomically (e.g. a mode change that also reseeds
         // target) and submit the whole set as one command.
         template<class Fn> void edit(Fn&& fn)             { fn(cmd_); submit(); }
+        Command const& command() const                    { return cmd_; }
 
         void setUnits(CoE::CiA::DS402::UnitConfig const& u);
 
