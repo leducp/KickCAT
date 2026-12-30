@@ -170,7 +170,6 @@ namespace kickcat::kickui
         void requestState(uint8_t state);
 
         // --- CoE behaviours (valid when has_coe) ---
-        bool sdoAvailable() const;
         std::shared_ptr<SdoResult> readSDO(uint16_t obj_index, uint8_t subindex, int access);
         std::shared_ptr<SdoResult> writeSDO(uint16_t obj_index, uint8_t subindex, int access,
                                             std::vector<uint8_t> data);
