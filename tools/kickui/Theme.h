@@ -81,6 +81,7 @@ namespace kickcat::kickui
 
     void alignRight(float width);
     std::string elided(char const* text, float width);   // cut with "..." to fit
+    void dashed(ImDrawList* drawing, ImVec2 const* points, int count, ImU32 ink, float width);
     void dot(Tone tone);
     void dot(ImU32 color);
     bool pill(char const* text, Tone tone, bool clickable = false);
@@ -200,9 +201,7 @@ namespace kickcat::kickui
     extern std::array<StateButton, 4> const STATE_BUTTONS;
 
     // One wording (and one color scheme) for the redundancy status, everywhere.
-    constexpr char const* REDUNDANCY_ACTIVE_TEXT = "Cable redundancy: ACTIVE, a cable is broken (ring still closed)";
-    constexpr char const* REDUNDANCY_OK_TEXT     = "Cable redundancy: ring intact";
-    void renderRedundancyStatus(bool active);
+    constexpr char const* REDUNDANCY_ACTIVE_TEXT = "Cable redundancy active: a cable is broken, every slave is still reached";
 }
 
 #endif

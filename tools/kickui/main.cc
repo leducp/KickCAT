@@ -1773,7 +1773,21 @@ namespace kickcat::kickui
 
         void busPage()
         {
-            pageHeader("Bus", "The slaves' EtherCAT states, how they are wired, and the health of each link.");
+            TopologyView::SimHooks hooks;
+#ifdef __linux__
+            hooks.running         = sim_proc_.running();
+            hooks.broken_links    = &sim_proc_.brokenLinks();
+            hooks.set_link_broken = [this](int a, int b, bool broken)
+            {
+                sim_proc_.setLinkBroken(a, b, broken);
+            };
+#endif
+            TopologyView::Context const topology{session_, scene_, [this](int i) { return slaveLabel(i); },
+                                                 [this](int i) { session_.select(i); page_ = Page::device; }, bus_lost_, hooks};
+            heading("Bus topology");
+            ImGui::SameLine();
+            topo_view_.buttons(topology);
+            note("What the master sees from each slave's port links. Click a slave to open it.");
             auto snap = session_.snapshot();
 
             if (bus_lost_)
@@ -1854,19 +1868,7 @@ namespace kickcat::kickui
                 note(boot);
             }
 
-            section("Topology");
-            TopologyView::SimHooks hooks;
-#ifdef __linux__
-            hooks.running         = sim_proc_.running();
-            hooks.broken_links    = &sim_proc_.brokenLinks();
-            hooks.set_link_broken = [this](int a, int b, bool broken)
-            {
-                sim_proc_.setLinkBroken(a, b, broken);
-            };
-#endif
-            topo_view_.render(session_, scene_,
-                              [this](int i) { return slaveLabel(i); }, bus_lost_, hooks);
-
+            topo_view_.render(topology);
             links(snap);
         }
 

@@ -1,7 +1,9 @@
 #include "TopologyView.h"
 
 #include <algorithm>
+#include <array>
 #include <cstdio>
+#include <unordered_map>
 #include <fstream>
 
 #include "BusSession.h"
@@ -108,468 +110,455 @@ namespace kickcat::kickui
         return "S" + std::to_string(label(parent)) + " port " + std::to_string(topo.routing.parent_port[node]) + " - " + entry;
     }
 
-    ImVec4 TopologyView::slaveStateColor(int slave_index) const
+    namespace
     {
-        return esmColor(session_->slaveAlStatus(slave_index), bus_lost_);
-    }
-
-    bool TopologyView::linkBroken(int a, int b) const
-    {
-        if ((sim_->broken_links == nullptr) or (a < 0) or (b < 0)) { return false; }
-        return sim_->broken_links->count(std::make_pair(std::min(a, b), std::max(a, b))) > 0;
-    }
-
-    // ESM colour key for the topology view.
-    void TopologyView::renderEsmLegend()
-    {
-        struct LegendItem { ImVec4 color; char const* label; };
-        LegendItem const items[] = {
-            {COLOR_ESM_INIT,   "INIT"},
-            {COLOR_ESM_PREOP,  "PRE-OP"},
-            {COLOR_ESM_SAFEOP, "SAFE-OP"},
-            {COLOR_ESM_OP,     "OP"},
-            {COLOR_RED,        "Error"},
-        };
-        for (int i = 0; i < static_cast<int>(IM_ARRAYSIZE(items)); ++i)
+        bool ringUp(TopologyInfo const& topo)
         {
-            if (i > 0) { ImGui::SameLine(0.0f, 12.0f); }
-            dot(ImGui::ColorConvertFloat4ToU32(items[i].color));
-            ImGui::SameLine(0.0f, 4.0f);
-            ImGui::TextUnformatted(items[i].label);
+            return topo.nodes[topo.routing.ring_node].port_com[topo.routing.ring_port];
         }
-    }
 
-    // One slave's four ESC ports, as the master reads them from DL_STATUS:
-    // green "up" = physical link + communicating, "loop" = open/looped back.
-    void TopologyView::renderPortChips(TopologyNode const& node)
-    {
-        if (not node.answers)
+        constexpr float NODE_WIDTH    = 118.0f;
+        constexpr float NODE_HEIGHT   = 76.0f;
+        constexpr float MASTER_WIDTH  = 90.0f;
+        constexpr float MASTER_HEIGHT = 64.0f;
+        constexpr float COLUMN        = 184.0f;
+        constexpr float ROW           = 100.0f;
+
+        void centered(ImDrawList* drawing, ImVec2 at, float width, ImU32 ink, char const* text)
         {
-            ImGui::TextDisabled("no answer");
-            return;
+            std::string const shown = elided(text, width);
+            drawing->AddText(ImVec2(at.x + (width - ImGui::CalcTextSize(shown.c_str()).x) / 2.0f, at.y), ink, shown.c_str());
         }
-        for (int p = 0; p < 4; ++p)
+
+        float squaredDistance(ImVec2 p, ImVec2 a, ImVec2 b)
         {
-            if (p > 0) { ImGui::SameLine(); }
-            if (node.port_com[p])
+            float const vx = b.x - a.x;
+            float const vy = b.y - a.y;
+            float const length = vx * vx + vy * vy;
+            float t = 0.0f;
+            if (length > 0.0f)
             {
-                ImGui::TextColored(COLOR_GREEN, "P%d:up", p);
+                t = std::clamp(((p.x - a.x) * vx + (p.y - a.y) * vy) / length, 0.0f, 1.0f);
             }
-            else if (node.port_loop[p])
-            {
-                ImGui::TextDisabled("P%d:loop", p);
-            }
-            else
-            {
-                ImGui::TextDisabled("P%d:off", p);
-            }
+            float const dx = p.x - (a.x + t * vx);
+            float const dy = p.y - (a.y + t * vy);
+            return dx * dx + dy * dy;
         }
     }
 
-    void TopologyView::drawTreeNode(TopologyInfo const& topo,
-                                    std::unordered_map<uint16_t, std::vector<int>> const& children_of,
-                                    int i)
+    bool TopologyView::linkBroken(Context const& context, int a, int b) const
     {
-        TopologyNode const& node = topo.nodes[i];
-        auto it = children_of.find(node.address);
-        bool has_children = (it != children_of.end()) and (not it->second.empty());
-
-        ImGuiTreeNodeFlags flags = ImGuiTreeNodeFlags_DefaultOpen | ImGuiTreeNodeFlags_OpenOnArrow;
-        if (not has_children)
+        if ((context.sim.broken_links == nullptr) or (a < 0) or (b < 0))
         {
-            flags |= ImGuiTreeNodeFlags_Leaf;
+            return false;
         }
+        return context.sim.broken_links->count(std::make_pair(std::min(a, b), std::max(a, b))) > 0;
+    }
 
-        bool open = ImGui::TreeNodeEx(reinterpret_cast<void*>(static_cast<intptr_t>(node.address)),
-                        flags, "S%d  @%u  %s", label(node.index), node.address, node.name.c_str());
-        ImGui::SameLine();
-        ImGui::TextDisabled("  ");
-        ImGui::SameLine();
-        renderPortChips(node);
-
-        if (open)
+    // Port 1 continues the line on the same row, the branches go below.
+    void TopologyView::place(std::vector<std::vector<int>> const& children, int node, int column, int row, int& last_row)
+    {
+        spots_[node] = {column, row};
+        last_row = std::max(last_row, row);
+        bool first = true;
+        for (int child : children[node])
         {
-            if (has_children)
+            int child_row = row;
+            if (not first)
             {
-                for (int child : it->second)
-                {
-                    drawTreeNode(topo, children_of, child);
-                }
+                child_row = last_row + 1;
             }
-            ImGui::TreePop();
+            first = false;
+            place(children, child, column + 1, child_row, last_row);
         }
     }
 
-    // Assign each node a column (leaf order; parents centre over children) and
-    // a row (depth). Returns this node's column so the parent can centre on it.
-    float TopologyView::layoutNode(TopologyInfo const& topo,
-                                   std::unordered_map<uint16_t, std::vector<int>> const& children_of,
-                                   int i, int depth, float& next_col,
-                                   std::vector<float>& col, std::vector<int>& row)
+    void TopologyView::node(Context const& context, TopologyNode const& node, ImVec2 at)
     {
-        row[i] = depth;
-        auto it = children_of.find(topo.nodes[i].address);
-        if ((it == children_of.end()) or it->second.empty())
+        ImVec2 const size(px(NODE_WIDTH), px(NODE_HEIGHT));
+        ImGui::SetCursorScreenPos(at);
+        ImGui::PushID(node.index);
+        if (ImGui::InvisibleButton("##node", size))
         {
-            col[i] = next_col;
-            next_col += 1.0f;
-            return col[i];
+            context.open(node.index);
         }
-        float first = 0.0f;
-        float last  = 0.0f;
-        bool seen = false;
-        for (int child : it->second)
+        bool const hovered = ImGui::IsItemHovered();
+        ImGui::SetItemTooltip("%s\nClick to open it, right click to set its state", node.name.c_str());
+        if (ImGui::BeginPopupContextItem("##esm"))
         {
-            float c = layoutNode(topo, children_of, child, depth + 1, next_col, col, row);
-            if (not seen) { first = c; seen = true; }
-            last = c;
-        }
-        col[i] = (first + last) * 0.5f;
-        return col[i];
-    }
-
-    // A bus diagram drawn like the physical layer: each ESC is a square with
-    // its four ports on the faces (0 top, 1 bottom, 2 left, 3 right) and cables
-    // run port-to-port. The port mapping comes from topo.routing.
-    void TopologyView::renderGraph(TopologyInfo const& topo,
-                                   std::unordered_map<uint16_t, std::vector<int>> const& children_of,
-                                   std::vector<int> const& roots)
-    {
-        int const N = static_cast<int>(topo.nodes.size());
-
-        PortRouting const& routing = topo.routing;
-        auto upstream = [&](int i) -> int
-        {
-            if (routing.upstream[i] < 0) { return 0; }   // no com port: draw from port 0
-            return routing.upstream[i];
-        };
-
-        // Horizontal placement follows the port the child hangs off: a left
-        // port (2) goes to the left, a right port (3) to the right, the main
-        // downstream (1) straight below. So the cable leaves the actual port
-        // toward where the child sits, instead of crossing back over siblings.
-        auto portRank = [](int p) -> int
-        {
-            if (p == 2) { return 0; }   // left
-            if (p == 3) { return 2; }   // right
-            return 1;                   // down / default centre
-        };
-        auto children = children_of;    // local, sortable copy
-        for (auto& entry : children)
-        {
-            std::sort(entry.second.begin(), entry.second.end(),
-                      [&](int a, int b) { return portRank(routing.parent_port[a]) < portRank(routing.parent_port[b]); });
-        }
-
-        std::vector<float> col(N, 0.0f);
-        std::vector<int>   row(N, 0);
-        float next_col = 0.0f;
-        for (int r : roots)
-        {
-            layoutNode(topo, children, r, 1, next_col, col, row);  // master is row 0
-        }
-        int max_row = 1;
-        for (int r : row) { if (r > max_row) { max_row = r; } }
-        float n_cols = next_col;
-        if (n_cols < 1.0f) { n_cols = 1.0f; }
-
-        constexpr float BOX    = 78.0f;   // ESC square
-        constexpr float CELL_W = 150.0f;  // box + horizontal room for branch cables
-        constexpr float CELL_H = 130.0f;  // box + vertical room for the cable run
-        constexpr float PAD    = 24.0f;
-        float total_w = n_cols * CELL_W + 2.0f * PAD;
-        float total_h = (max_row + 1) * CELL_H + 2.0f * PAD;
-
-        float avail_h  = ImGui::GetContentRegionAvail().y;
-        float canvas_h = avail_h - 90.0f;
-        if (canvas_h < 200.0f)          { canvas_h = 200.0f; }
-        if (total_h + 12.0f < canvas_h) { canvas_h = total_h + 12.0f; }
-
-        ImGui::BeginChild("##topo_canvas", ImVec2(0.0f, canvas_h),
-                          ImGuiChildFlags_Borders | ImGuiChildFlags_ResizeY,
-                          ImGuiWindowFlags_HorizontalScrollbar);
-        ImDrawList* dl = ImGui::GetWindowDrawList();
-        ImVec2 origin = ImGui::GetCursorScreenPos();
-
-        // Box top-left from grid (col centred within its cell), and the centre
-        // of a given port's face.
-        auto boxTL = [&](float c, int r) -> ImVec2
-        {
-            return ImVec2(origin.x + PAD + c * CELL_W + (CELL_W - BOX) * 0.5f,
-                          origin.y + PAD + r * CELL_H);
-        };
-        auto portPt = [&](ImVec2 tl, int p) -> ImVec2
-        {
-            if (p == 0) { return ImVec2(tl.x + BOX * 0.5f, tl.y); }
-            if (p == 1) { return ImVec2(tl.x + BOX * 0.5f, tl.y + BOX); }
-            if (p == 2) { return ImVec2(tl.x, tl.y + BOX * 0.5f); }
-            return ImVec2(tl.x + BOX, tl.y + BOX * 0.5f);
-        };
-        auto portStub = [&](ImVec2 tl, int p) -> ImVec2
-        {
-            ImVec2 q = portPt(tl, p);
-            if (p == 0) { q.y -= 14.0f; }
-            if (p == 1) { q.y += 14.0f; }
-            if (p == 2) { q.x -= 14.0f; }
-            if (p == 3) { q.x += 14.0f; }
-            return q;
-        };
-
-        float master_col = (n_cols - 1.0f) * 0.5f;
-        ImVec2 master_tl = boxTL(master_col, 0);
-
-        // Cables first, so boxes paint over the endpoints. Red = no link,
-        // grey = not known.
-        auto cableColor = [&](int child) -> ImU32
-        {
-            switch (linkState(topo, child))
+            ImGui::TextDisabled("S%d state", context.label(node.index));
+            ImGui::Separator();
+            for (auto const& btn : STATE_BUTTONS)
             {
-                case LinkState::up:   { return ImGui::GetColorU32(ImVec4(0.45f, 0.72f, 0.55f, 1.0f)); }
-                case LinkState::down: { return ImGui::GetColorU32(COLOR_RED); }
-                default:              { return ImGui::GetColorU32(ImVec4(0.48f, 0.48f, 0.54f, 1.0f)); }
-            }
-        };
-        // Collect each cable's polyline + its SIM slave endpoints so a right-click
-        // can hit-test it and break/heal the wire. Master end = -1 (the tap link is
-        // not a sim node, so it can't be broken).
-        struct Cable
-        {
-            int    a = -1;   // sim slave index (-1 = master)
-            int    b = -1;
-            ImVec2 p[4];
-        };
-        std::vector<Cable> cables;
-
-        // Each cable leaves the parent's actual port face, runs to the child's
-        // entry-port face via short stubs. Children are placed on the side
-        // their port faces (above), so these stay short and don't cross.
-        auto drawCable = [&](ImVec2 from_face, ImVec2 from_stub, ImVec2 to_stub, ImVec2 to_face, ImU32 c)
-        {
-            dl->AddLine(from_face, from_stub, c, 2.0f);
-            dl->AddLine(from_stub, to_stub, c, 2.0f);
-            dl->AddLine(to_stub, to_face, c, 2.0f);
-        };
-        // Red X at a broken cable's midpoint so the break LOCATION is unmistakable.
-        ImU32 const red = ImGui::GetColorU32(COLOR_RED);
-        auto markBreak = [&](ImVec2 a, ImVec2 b)
-        {
-            ImVec2 m{(a.x + b.x) * 0.5f, (a.y + b.y) * 0.5f};
-            float r = 6.0f;
-            dl->AddCircleFilled(m, r + 2.0f, ImGui::GetColorU32(ImVec4(0.0f, 0.0f, 0.0f, 0.7f)));
-            dl->AddLine(ImVec2(m.x - r, m.y - r), ImVec2(m.x + r, m.y + r), red, 2.5f);
-            dl->AddLine(ImVec2(m.x - r, m.y + r), ImVec2(m.x + r, m.y - r), red, 2.5f);
-        };
-
-        for (int r : roots)   // master -> root upstream port
-        {
-            ImVec2 rtl = boxTL(col[r], row[r]);
-            int up = upstream(r);
-            ImVec2 mf{master_tl.x + BOX * 0.5f, master_tl.y + BOX};
-            ImVec2 ms{master_tl.x + BOX * 0.5f, master_tl.y + BOX + 14.0f};
-            drawCable(mf, ms, portStub(rtl, up), portPt(rtl, up), cableColor(r));
-            cables.push_back(Cable{-1, label(topo.nodes[r].index), {mf, ms, portStub(rtl, up), portPt(rtl, up)}});
-            if (linkState(topo, r) == LinkState::down) { markBreak(ms, portStub(rtl, up)); }
-        }
-        for (int i = 0; i < N; ++i)
-        {
-            auto it = children.find(topo.nodes[i].address);
-            if (it == children.end()) { continue; }
-            ImVec2 ptl = boxTL(col[i], row[i]);
-            for (int child : it->second)
-            {
-                ImVec2 ctl = boxTL(col[child], row[child]);
-                int pp = routing.parent_port[child];
-                int cp = upstream(child);
-                int sa = label(topo.nodes[i].index);
-                int sb = label(topo.nodes[child].index);
-                bool down = (linkState(topo, child) == LinkState::down) or linkBroken(sa, sb);
-                ImU32 c = cableColor(child);
-                if (linkBroken(sa, sb))
+                if (ImGui::MenuItem(btn.label))
                 {
-                    c = red;
-                }
-                drawCable(portPt(ptl, pp), portStub(ptl, pp), portStub(ctl, cp), portPt(ctl, cp), c);
-                cables.push_back(Cable{sa, sb, {portPt(ptl, pp), portStub(ptl, pp), portStub(ctl, cp), portPt(ctl, cp)}});
-                if (down) { markBreak(portStub(ptl, pp), portStub(ctl, cp)); }
-            }
-        }
-
-        // Master box.
-        dl->AddRectFilled(master_tl, ImVec2(master_tl.x + BOX, master_tl.y + BOX),
-                          ImGui::GetColorU32(ImVec4(0.20f, 0.28f, 0.42f, 1.0f)), 5.0f);
-        dl->AddRect(master_tl, ImVec2(master_tl.x + BOX, master_tl.y + BOX),
-                    ImGui::GetColorU32(ImVec4(0.50f, 0.60f, 0.90f, 1.0f)), 5.0f, 0, 2.0f);
-        ImVec2 msz = ImGui::CalcTextSize("Master");
-        dl->AddText(ImVec2(master_tl.x + (BOX - msz.x) * 0.5f, master_tl.y + (BOX - msz.y) * 0.5f),
-                    ImGui::GetColorU32(ImVec4(0.92f, 0.92f, 0.95f, 1.0f)), "Master");
-
-        for (int i = 0; i < N; ++i)
-        {
-            TopologyNode const& n = topo.nodes[i];
-            ImVec2 tl = boxTL(col[i], row[i]);
-
-            ImGui::SetCursorScreenPos(tl);
-            ImGui::PushID(i);
-            ImGui::InvisibleButton("##node", ImVec2(BOX, BOX));
-            bool hovered = ImGui::IsItemHovered();
-            if (ImGui::IsItemClicked()) { session_->select(n.index); }
-            // Right-click: set this slave's EtherCAT state.
-            if (ImGui::BeginPopupContextItem("##esm"))
-            {
-                session_->select(n.index);
-                ImGui::TextDisabled("S%d state", label(n.index));
-                ImGui::Separator();
-                auto& devs = session_->devices();
-                if ((n.index >= 0) and (n.index < static_cast<int>(devs.size())))
-                {
-                    for (auto const& btn : STATE_BUTTONS)
-                    {
-                        if (ImGui::MenuItem(btn.label))
-                        {
-                            devs[n.index].requestState(static_cast<uint8_t>(btn.state));
-                        }
-                    }
-                }
-                ImGui::EndPopup();
-            }
-            ImGui::PopID();
-
-            ImU32 fill = ImGui::GetColorU32(ImVec4(0.16f, 0.17f, 0.20f, 1.0f));
-            if (n.index == session_->selected())
-            {
-                fill = ImGui::GetColorU32(ImVec4(0.24f, 0.27f, 0.34f, 1.0f));
-            }
-            float border_w = 2.0f;
-            if (hovered) { border_w = 3.0f; }
-            dl->AddRectFilled(tl, ImVec2(tl.x + BOX, tl.y + BOX), fill, 5.0f);
-            dl->AddRect(tl, ImVec2(tl.x + BOX, tl.y + BOX),
-                        ImGui::GetColorU32(slaveStateColor(n.index)), 5.0f, 0, border_w);
-
-            char head[24];
-            snprintf(head, sizeof(head), "S%d", label(n.index));
-            char addr[16];
-            snprintf(addr, sizeof(addr), "%u", n.address);
-            ImVec2 hsz = ImGui::CalcTextSize(head);
-            ImVec2 asz = ImGui::CalcTextSize(addr);
-            float line_h = ImGui::GetTextLineHeight();
-            float top    = tl.y + (BOX - (line_h * 2.0f + 3.0f)) * 0.5f;
-            dl->AddText(ImVec2(tl.x + (BOX - hsz.x) * 0.5f, top),
-                        ImGui::GetColorU32(ImVec4(0.90f, 0.90f, 0.92f, 1.0f)), head);
-            dl->AddText(ImVec2(tl.x + (BOX - asz.x) * 0.5f, top + line_h + 3.0f),
-                        ImGui::GetColorU32(ImVec4(0.62f, 0.64f, 0.68f, 1.0f)), addr);
-
-            // Port markers on the four faces, coloured by link state, labelled.
-            for (int p = 0; p < 4; ++p)
-            {
-                ImVec2 c = portPt(tl, p);
-                ImU32 pc = ImGui::GetColorU32(ImVec4(0.32f, 0.32f, 0.36f, 1.0f));   // off
-                if (n.port_com[p])       { pc = ImGui::GetColorU32(COLOR_GREEN); }
-                else if (n.port_loop[p]) { pc = ImGui::GetColorU32(ImVec4(0.48f, 0.48f, 0.54f, 1.0f)); }
-                dl->AddRectFilled(ImVec2(c.x - 6.0f, c.y - 6.0f), ImVec2(c.x + 6.0f, c.y + 6.0f), pc, 2.0f);
-                dl->AddRect(ImVec2(c.x - 6.0f, c.y - 6.0f), ImVec2(c.x + 6.0f, c.y + 6.0f),
-                            ImGui::GetColorU32(ImVec4(0.0f, 0.0f, 0.0f, 0.6f)), 2.0f);
-                char pn[2] = {static_cast<char>('0' + p), '\0'};
-                dl->AddText(ImVec2(c.x - 3.5f, c.y - 7.0f),
-                            ImGui::GetColorU32(ImVec4(0.05f, 0.05f, 0.05f, 1.0f)), pn);
-            }
-
-            if (hovered)
-            {
-                ImGui::SetTooltip("S%d  @%u  %s\nopen ports: %d  (click to select)",
-                                  label(n.index), n.address, n.name.c_str(), n.open_ports);
-            }
-        }
-
-        // Right-click a cable (not a box) to break/heal that wire. Sim-only: the
-        // emulator breaks the link, then the master discovers the change (redundancy
-        // activates, or downstream goes dark) -- exactly like a real cable fault.
-        if (sim_->running and ImGui::IsWindowHovered() and (not ImGui::IsAnyItemHovered())
-            and ImGui::IsMouseClicked(ImGuiMouseButton_Right))
-        {
-            ImVec2 m = ImGui::GetMousePos();
-            auto segDist2 = [](ImVec2 p, ImVec2 a, ImVec2 b) -> float
-            {
-                float vx = b.x - a.x, vy = b.y - a.y;
-                float wx = p.x - a.x, wy = p.y - a.y;
-                float len2 = vx * vx + vy * vy;
-                float t = 0.0f;
-                if (len2 > 0.0f)
-                {
-                    t = (wx * vx + wy * vy) / len2;
-                }
-                if (t < 0.0f) { t = 0.0f; }
-                if (t > 1.0f) { t = 1.0f; }
-                float dx = p.x - (a.x + t * vx), dy = p.y - (a.y + t * vy);
-                return dx * dx + dy * dy;
-            };
-            int best = -1;
-            float best_d2 = 100.0f;   // (10 px)^2 pick radius
-            for (int ci = 0; ci < static_cast<int>(cables.size()); ++ci)
-            {
-                for (int s = 0; s < 3; ++s)
-                {
-                    float d2 = segDist2(m, cables[ci].p[s], cables[ci].p[s + 1]);
-                    if (d2 < best_d2)
-                    {
-                        best_d2 = d2;
-                        best = ci;
-                    }
-                }
-            }
-            if (best >= 0)
-            {
-                link_ctx_a_      = cables[best].a;
-                link_ctx_b_      = cables[best].b;
-                link_ctx_master_ = (cables[best].a < 0);
-                ImGui::OpenPopup("##link_ctx");
-            }
-        }
-        if (ImGui::BeginPopup("##link_ctx"))
-        {
-            if (link_ctx_master_)
-            {
-                ImGui::TextDisabled("Master cable");
-                ImGui::Separator();
-                ImGui::TextDisabled("cannot be cut (it is the tap link,\nnot a simulated wire)");
-            }
-            else
-            {
-                ImGui::TextDisabled("Link S%d - S%d", link_ctx_a_, link_ctx_b_);
-                ImGui::Separator();
-                if (linkBroken(link_ctx_a_, link_ctx_b_))
-                {
-                    if (ImGui::MenuItem("Heal link") and sim_->set_link_broken)
-                    {
-                        sim_->set_link_broken(link_ctx_a_, link_ctx_b_, false);
-                    }
-                }
-                else
-                {
-                    if (ImGui::MenuItem("Break link") and sim_->set_link_broken)
-                    {
-                        sim_->set_link_broken(link_ctx_a_, link_ctx_b_, true);
-                    }
+                    context.session.requestSlaveState(node.index, static_cast<uint8_t>(btn.state));
                 }
             }
             ImGui::EndPopup();
         }
+        ImGui::PopID();
 
+        uint8_t const al = context.session.slaveAlStatus(node.index);
+        ImU32 fill = color::PANEL2;
+        if (hovered)
+        {
+            fill = color::PANEL3;
+        }
+        ImDrawList* drawing = ImGui::GetWindowDrawList();
+        ImVec2 const end(at.x + size.x, at.y + size.y);
+        drawing->AddRectFilled(at, end, fill, px(6.0f));
+        drawing->AddRect(at, end, ImGui::ColorConvertFloat4ToU32(esmColor(al, context.bus_lost)), px(6.0f), 0, px(2.0f));
+
+        char head[32];
+        std::snprintf(head, sizeof(head), "S%d @%u", context.label(node.index), node.address);
+        std::string state = stateLabel(al);
+        if (al & AL_ERROR_BIT)
+        {
+            state += " ERR";
+        }
+        if (context.bus_lost)
+        {
+            state = "unknown";
+        }
+        if (not node.answers)
+        {
+            state = "no answer";
+        }
+        float const inset = px(6.0f);
+        float const line  = ImGui::GetTextLineHeight() + px(3.0f);
+        float const top   = at.y + (size.y - 3.0f * line) / 2.0f + px(1.0f);
+        centered(drawing, ImVec2(at.x + inset, top), size.x - 2.0f * inset, color::MUTED, head);
+        centered(drawing, ImVec2(at.x + inset, top + line), size.x - 2.0f * inset, color::INK, node.name.c_str());
+        centered(drawing, ImVec2(at.x + inset, top + 2.0f * line), size.x - 2.0f * inset, ImGui::ColorConvertFloat4ToU32(esmColor(al, context.bus_lost)), state.c_str());
+    }
+
+    void TopologyView::graph(Context const& context, TopologyInfo const& topo)
+    {
+        int const count = static_cast<int>(topo.nodes.size());
+        std::vector<std::vector<int>> children(count);
+        std::vector<int> roots;
+        for (int i = 0; i < count; ++i)
+        {
+            int const parent = parentIndex(topo, i);
+            if (parent < 0)
+            {
+                roots.push_back(i);
+            }
+            else
+            {
+                children[parent].push_back(i);
+            }
+        }
+        for (auto& list : children)
+        {
+            std::stable_sort(list.begin(), list.end(), [&](int a, int b)
+            {
+                return (topo.routing.parent_port[a] == 1) and (topo.routing.parent_port[b] != 1);
+            });
+        }
+        spots_.assign(count, Spot{});
+        int last_row = 0;
+        for (std::size_t i = 0; i < roots.size(); ++i)
+        {
+            int row = 0;
+            if (i > 0)
+            {
+                row = last_row + 1;
+            }
+            place(children, roots[i], 0, row, last_row);
+        }
+        int columns = 1;
+        for (Spot const& spot : spots_)
+        {
+            columns = std::max(columns, spot.column + 1);
+        }
+
+        float const left   = px(MASTER_WIDTH + COLUMN - NODE_WIDTH);
+        float const width  = left + px(static_cast<float>(columns) * COLUMN - (COLUMN - NODE_WIDTH));
+        float const height = px(static_cast<float>(last_row + 1) * ROW - (ROW - NODE_HEIGHT));
+        float room = height + px(4.0f);
+        int const ring_node = topo.routing.ring_node;
+        bool const ring = context.session.redundancyEnabled() and (ring_node >= 0);
+        if (ring)
+        {
+            room += px(26.0f);
+        }
+        if (width > ImGui::GetContentRegionAvail().x)
+        {
+            room += ImGui::GetStyle().ScrollbarSize;
+        }
+        ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(0.0f, 0.0f));
+        ImGui::BeginChild("##topology", ImVec2(0.0f, room), ImGuiChildFlags_None, ImGuiWindowFlags_HorizontalScrollbar | ImGuiWindowFlags_NoScrollWithMouse);
+        ImGui::PopStyleVar();
+        ImDrawList* drawing = ImGui::GetWindowDrawList();
+        ImVec2 const origin(ImGui::GetCursorScreenPos().x + px(1.0f), ImGui::GetCursorScreenPos().y + px(1.0f));
+        auto spotAt = [&](int i)
+        {
+            return ImVec2(origin.x + left + px(static_cast<float>(spots_[i].column) * COLUMN), origin.y + px(static_cast<float>(spots_[i].row) * ROW));
+        };
+
+        struct Cable
+        {
+            int a;
+            int b;
+            std::array<ImVec2, 4> points;
+        };
+        std::vector<Cable> cables;
+        auto const snap = context.session.snapshot();
+        for (int i = 0; i < count; ++i)
+        {
+            int const parent = parentIndex(topo, i);
+            ImVec2 const to(spotAt(i).x, spotAt(i).y + px(NODE_HEIGHT / 2.0f));
+            ImVec2 from(origin.x + px(MASTER_WIDTH), origin.y + px(NODE_HEIGHT / 2.0f));
+            int a = -1;
+            if (parent >= 0)
+            {
+                from = ImVec2(spotAt(parent).x + px(NODE_WIDTH), spotAt(parent).y + px(NODE_HEIGHT / 2.0f));
+                a = context.label(parent);
+            }
+            int const b = context.label(i);
+            float const bend = from.x + px(14.0f);
+            bool const branch = from.y != to.y;
+
+            LinkState state = linkState(topo, i);
+            if (linkBroken(context, a, b))
+            {
+                state = LinkState::down;
+            }
+            ImU32 ink = color::DIM;
+            std::string text;
+            if (state == LinkState::up)
+            {
+                ink = color::OK;
+                if (branch)
+                {
+                    text = "port " + std::to_string(topo.routing.parent_port[i]);
+                }
+                int const entry = topo.routing.upstream[i];
+                if (snap and (i < static_cast<int>(snap->slaves.size())) and (entry >= 0) and (snap->slaves[i].stats.lost_total[entry] > 0))
+                {
+                    ink  = color::WARN;
+                    text = std::to_string(snap->slaves[i].stats.lost_total[entry]) + " lost";
+                }
+            }
+            if (state == LinkState::down)
+            {
+                ink  = color::BAD;
+                text = "no link";
+            }
+            if (state == LinkState::unknown)
+            {
+                text = "?";
+            }
+            std::array<ImVec2, 4> const points{from, ImVec2(bend, from.y), ImVec2(bend, to.y), to};
+            if (state == LinkState::down)
+            {
+                dashed(drawing, points.data(), static_cast<int>(points.size()), ink, px(2.0f));
+            }
+            else if (branch)
+            {
+                drawing->AddPolyline(points.data(), static_cast<int>(points.size()), ink, ImDrawFlags_None, px(2.0f));
+            }
+            else
+            {
+                drawing->AddLine(from, to, ink, px(2.0f));
+            }
+            drawing->AddText(ImVec2(bend + px(4.0f), to.y - ImGui::GetTextLineHeight() - px(2.0f)), ink, text.c_str());
+            cables.push_back({a, b, points});
+        }
+
+        ImVec2 const master(origin.x, origin.y + px((NODE_HEIGHT - MASTER_HEIGHT) / 2.0f));
+        ImVec2 const master_end(master.x + px(MASTER_WIDTH), master.y + px(MASTER_HEIGHT));
+        drawing->AddRectFilled(master, master_end, IM_COL32(22, 38, 58, 255), px(6.0f));
+        drawing->AddRect(master, master_end, color::ACCENT, px(6.0f), 0, px(1.5f));
+        centered(drawing, ImVec2(master.x, master.y + (px(MASTER_HEIGHT) - ImGui::GetTextLineHeight()) / 2.0f), px(MASTER_WIDTH), color::INK, "Master");
+
+        if (ring)
+        {
+            ImVec2 const tail(spotAt(ring_node).x + px(NODE_WIDTH), spotAt(ring_node).y + px(NODE_HEIGHT * 0.75f));
+            redundantCable(context, topo, tail, ImVec2(master.x + px(MASTER_WIDTH / 2.0f), master_end.y), origin.y + height + px(18.0f));
+        }
+
+        for (int i = 0; i < count; ++i)
+        {
+            node(context, topo.nodes[i], spotAt(i));
+        }
+
+        if (context.sim.running and ImGui::IsWindowHovered() and (not ImGui::IsAnyItemHovered())
+            and ImGui::IsMouseClicked(ImGuiMouseButton_Right))
+        {
+            float best = px(10.0f) * px(10.0f);
+            Cable const* picked = nullptr;
+            for (Cable const& cable : cables)
+            {
+                for (std::size_t k = 1; k < cable.points.size(); ++k)
+                {
+                    float const distance = squaredDistance(ImGui::GetMousePos(), cable.points[k - 1], cable.points[k]);
+                    if (distance < best)
+                    {
+                        best   = distance;
+                        picked = &cable;
+                    }
+                }
+            }
+            if (picked != nullptr)
+            {
+                link_ctx_a_ = picked->a;
+                link_ctx_b_ = picked->b;
+                ImGui::OpenPopup("##link_ctx");
+            }
+        }
+        cableMenu(context);
         ImGui::SetCursorScreenPos(origin);
-        ImGui::Dummy(ImVec2(total_w, total_h));   // reserve the scroll region
+        ImGui::Dummy(ImVec2(width, height));
         ImGui::EndChild();
+    }
+
+    void TopologyView::redundantCable(Context const& context, TopologyInfo const& topo, ImVec2 tail, ImVec2 master, float bottom)
+    {
+        // Between the box and the cables of its children.
+        float const x = tail.x + px(7.0f);
+        std::array<ImVec2, 5> const points{tail, ImVec2(x, tail.y), ImVec2(x, bottom), ImVec2(master.x, bottom), master};
+        ImDrawList* drawing = ImGui::GetWindowDrawList();
+        if (ringUp(topo) and (not context.bus_lost))
+        {
+            drawing->AddPolyline(points.data(), static_cast<int>(points.size()), color::OK, ImDrawFlags_None, px(2.0f));
+        }
+        else
+        {
+            ImU32 ink = color::BAD;
+            if (context.bus_lost or (not topo.nodes[topo.routing.ring_node].answers))
+            {
+                ink = color::DIM;
+            }
+            dashed(drawing, points.data(), static_cast<int>(points.size()), ink, px(2.0f));
+        }
+        drawing->AddText(ImVec2(master.x + px(6.0f), bottom - ImGui::GetTextLineHeight() - px(2.0f)), color::MUTED, "RED");
+    }
+
+    std::string TopologyView::redundancyText(Context const& context, TopologyInfo const& topo, bool all_answer) const
+    {
+        std::string cut;
+        for (int i = 0; i < static_cast<int>(topo.nodes.size()); ++i)
+        {
+            if (linkState(topo, i) == LinkState::down)
+            {
+                if (not cut.empty())
+                {
+                    cut += ", ";
+                }
+                cut += cableName(topo, i, context.label);
+            }
+        }
+        if (cut.empty() and (topo.routing.ring_node >= 0) and (not ringUp(topo)))
+        {
+            return "The redundant cable is broken at the RED port - S" + std::to_string(context.label(topo.routing.ring_node)) + " port "
+                 + std::to_string(topo.routing.ring_port) + ". The slaves are reached through the nominal port, without a backup.";
+        }
+        std::string text = "Cable redundancy active: the ring is broken";
+        if (not cut.empty())
+        {
+            text += " at " + cut;
+        }
+        text += ".";
+        if (all_answer)
+        {
+            text += " Every slave is still reached; a second break would cut some off.";
+        }
+        return text;
+    }
+
+    void TopologyView::cableMenu(Context const& context)
+    {
+        if (not ImGui::BeginPopup("##link_ctx"))
+        {
+            return;
+        }
+        if (link_ctx_a_ < 0)
+        {
+            ImGui::TextDisabled("The master cable is the tap itself, not a simulated wire");
+        }
+        else
+        {
+            ImGui::TextDisabled("Cable S%d - S%d", link_ctx_a_, link_ctx_b_);
+            ImGui::Separator();
+            bool const broken = linkBroken(context, link_ctx_a_, link_ctx_b_);
+            char const* action = "Break";
+            if (broken)
+            {
+                action = "Repair";
+            }
+            if (ImGui::MenuItem(action) and context.sim.set_link_broken)
+            {
+                context.sim.set_link_broken(link_ctx_a_, link_ctx_b_, not broken);
+            }
+        }
+        ImGui::EndPopup();
+    }
+
+    void TopologyView::legend(Context const& context)
+    {
+        struct Item
+        {
+            ImU32 color;
+            char const* label;
+        };
+        for (Item const& item : {Item{color::INIT, "INIT"}, Item{color::ACCENT, "PRE-OP"}, Item{color::WARN, "SAFE-OP"},
+                                 Item{color::OK, "OP"}, Item{color::BAD, "Error"}})
+        {
+            dot(item.color);
+            ImGui::SameLine(0.0f, px(5.0f));
+            muted(item.label);
+            ImGui::SameLine(0.0f, px(14.0f));
+        }
+        char const* ring = "Cable redundancy off";
+        ImU32 ink = color::MUTED;
+        if (context.session.redundancyEnabled())
+        {
+            ring = "Cable redundancy: ring closed";
+            ink  = color::OK;
+            if (context.session.redundancyActive())
+            {
+                ring = "Cable redundancy active";
+                ink  = color::WARN;
+            }
+            if (context.bus_lost)
+            {
+                ring = "Cable redundancy: unknown";
+                ink  = color::MUTED;
+            }
+        }
+        alignRight(ImGui::CalcTextSize(ring).x);
+        ImGui::TextColored(vec(ink), "%s", ring);
+    }
+
+    void TopologyView::buttons(Context const& context)
+    {
+        float const width = ImGui::CalcTextSize("RefreshExport").x + px(28.0f) + ImGui::GetStyle().ItemSpacing.x;
+        alignRight(width);
+        if (smallButton("Refresh", Look::plain, nullptr, "Read the links again from the slaves"))
+        {
+            context.session.refreshTopology();
+        }
+        ImGui::SameLine();
+        if (smallButton("Export", Look::plain, nullptr, "Copy the wiring as text to the clipboard and to /tmp/kickui_topology.txt"))
+        {
+            exportText(context, context.session.topology());
+        }
     }
 
     // Dump the configured (sim-editor) tree and the discovered (master-POV)
     // tree to the clipboard + /tmp/kickui_topology.txt, for side-by-side
     // comparison when the discovered wiring looks wrong.
-    void TopologyView::exportText(TopologyInfo const& topo)
+    void TopologyView::exportText(Context const& context, TopologyInfo const& topo)
     {
         std::string out = "== Configured (sim editor) ==\n";
         {
-            std::vector<int> ports = scene_->assignedPorts();
-            for (int i = 0; i < static_cast<int>(scene_->slaves.size()); ++i)
+            std::vector<int> ports = context.scene.assignedPorts();
+            for (int i = 0; i < static_cast<int>(context.scene.slaves.size()); ++i)
             {
-                SimSlave const& s = scene_->slaves[i];
+                SimSlave const& s = context.scene.slaves[i];
                 char line[320];   // sized for the 256-byte config path
                 if (s.parent < 0)
                 {
@@ -615,13 +604,13 @@ namespace kickcat::kickui
             if (n.parent_address == n.address)
             {
                 std::snprintf(line, sizeof(line), "S%d @%u  parent=master  %s  open=%d\n",
-                              label(n.index), n.address, ports, n.open_ports);
+                              context.label(n.index), n.address, ports, n.open_ports);
             }
             else
             {
-                int parent_label = label(addr_to_index[n.parent_address]);
+                int parent_label = context.label(addr_to_index[n.parent_address]);
                 std::snprintf(line, sizeof(line), "S%d @%u  parent=S%d port=%d  %s  open=%d\n",
-                              label(n.index), n.address, parent_label, routing.parent_port[i], ports, n.open_ports);
+                              context.label(n.index), n.address, parent_label, routing.parent_port[i], ports, n.open_ports);
             }
             out += line;
         }
@@ -636,106 +625,52 @@ namespace kickcat::kickui
         export_msg_ = "copied to clipboard + /tmp/kickui_topology.txt";
     }
 
-    void TopologyView::render(BusSession& session, SimScene const& scene,
-                              std::function<int(int)> const& label_fn, bool bus_lost, SimHooks const& sim)
+    void TopologyView::render(Context const& context)
     {
-        session_  = &session;
-        scene_    = &scene;
-        label_fn_ = &label_fn;
-        bus_lost_ = bus_lost;
-        sim_      = &sim;
-
-        TopologyInfo topo = session.topology();
-
-        if (ImGui::SmallButton("Refresh topology"))
-        {
-            session.refreshTopology();
-        }
-        ImGui::SameLine();
-        if (ImGui::SmallButton("Export topology"))
-        {
-            exportText(topo);
-        }
-        ImGui::SameLine();
-        ImGui::TextDisabled("master view, from the DL status port links");
-        if (not export_msg_.empty())
-        {
-            ImGui::TextDisabled("%s", export_msg_.c_str());
-        }
-
-        if (session.redundancyEnabled())
-        {
-            renderRedundancyStatus(session.redundancyActive());
-        }
-
-        // List the silent slaves (and any sim-injected breaks) so the location
-        // is explicit, not just visual.
+        TopologyInfo const topo = context.session.topology();
         std::string silent;
-        for (int i = 0; i < static_cast<int>(topo.nodes.size()); ++i)
+        for (TopologyNode const& node : topo.nodes)
         {
-            if (not topo.nodes[i].answers)
+            if (not node.answers)
             {
-                if (not silent.empty()) { silent += ", "; }
-                silent += "S" + std::to_string(label(topo.nodes[i].index));
+                if (not silent.empty())
+                {
+                    silent += ", ";
+                }
+                silent += "S" + std::to_string(context.label(node.index));
             }
         }
-        if ((sim.broken_links != nullptr) and (not sim.broken_links->empty()))
+        if ((not silent.empty()) and (not context.bus_lost))
         {
-            std::string inj;
-            for (auto const& pr : *sim.broken_links)
-            {
-                if (not inj.empty()) { inj += ", "; }
-                inj += "S" + std::to_string(pr.first) + "-S" + std::to_string(pr.second);
-            }
-            ImGui::TextColored(COLOR_RED, "Broken link(s): %s", inj.c_str());
+            beginBox(Tone::bad);
+            ImGui::Text("No answer from %s.", silent.c_str());
+            endBox();
         }
-        if (not silent.empty())
+        if (context.session.redundancyEnabled() and context.session.redundancyActive() and (not context.bus_lost))
         {
-            ImGui::TextColored(COLOR_RED, "No answer from: %s", silent.c_str());
+            beginBox(Tone::warn);
+            ImGui::TextWrapped("%s", redundancyText(context, topo, silent.empty()).c_str());
+            endBox();
         }
 
+        beginCard("##topology_card");
         if (topo.nodes.empty())
         {
-            ImGui::TextDisabled("No slaves discovered.");
-            return;
+            note("No slaves discovered.");
         }
-        if (not topo.valid and not topo.error.empty())
+        else
         {
-            ImGui::TextColored(COLOR_YELLOW, "Tree incomplete: %s", topo.error.c_str());
+            if (not topo.valid and not topo.error.empty())
+            {
+                ImGui::TextColored(COLOR_YELLOW, "Wiring incomplete: %s", topo.error.c_str());
+            }
+            graph(context, topo);
+            legend(context);
         }
-
-        // children_of[parent_address] = node indices whose parent is that
-        // address; a root is a node whose parent is itself (master-connected).
-        std::unordered_map<uint16_t, std::vector<int>> children_of;
-        std::vector<int> roots;
-        for (int i = 0; i < static_cast<int>(topo.nodes.size()); ++i)
+        if (not export_msg_.empty())
         {
-            TopologyNode const& node = topo.nodes[i];
-            if (node.parent_address == node.address)
-            {
-                roots.push_back(i);
-            }
-            else
-            {
-                children_of[node.parent_address].push_back(i);
-            }
+            muted(export_msg_.c_str());
         }
-
-        ImGui::Separator();
-        renderEsmLegend();
-        renderGraph(topo, children_of, roots);
-
-        ImGui::Spacing();
-        if (ImGui::CollapsingHeader("Tree (text)", ImGuiTreeNodeFlags_DefaultOpen))
-        {
-            if (ImGui::TreeNodeEx("Master", ImGuiTreeNodeFlags_DefaultOpen))
-            {
-                for (int r : roots)
-                {
-                    drawTreeNode(topo, children_of, r);
-                }
-                ImGui::TreePop();
-            }
-        }
+        endCard();
     }
 }
