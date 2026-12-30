@@ -286,6 +286,30 @@ namespace kickcat::kickui
         return shown + "...";
     }
 
+    void dashed(ImDrawList* drawing, ImVec2 const* points, int count, ImU32 ink, float width)
+    {
+        float const dash  = px(6.0f);
+        float const cycle = px(11.0f);
+        float walked = 0.0f;
+        for (int i = 1; i < count; ++i)
+        {
+            ImVec2 const a = points[i - 1];
+            ImVec2 const b = points[i];
+            float const length = std::hypot(b.x - a.x, b.y - a.y);
+            for (float start = -std::fmod(walked, cycle); start < length; start += cycle)
+            {
+                float const from = std::max(start, 0.0f);
+                float const to   = std::min(start + dash, length);
+                if (from < to)
+                {
+                    drawing->AddLine(ImVec2(a.x + (b.x - a.x) * from / length, a.y + (b.y - a.y) * from / length),
+                                     ImVec2(a.x + (b.x - a.x) * to / length, a.y + (b.y - a.y) * to / length), ink, width);
+                }
+            }
+            walked += length;
+        }
+    }
+
     void alignRight(float width)
     {
         float const room = ImGui::GetContentRegionAvail().x - width;
@@ -690,16 +714,4 @@ namespace kickcat::kickui
         {"SAFE-OP", State::SAFE_OP},
         {"OP",      State::OPERATIONAL},
     }};
-
-    void renderRedundancyStatus(bool active)
-    {
-        if (active)
-        {
-            ImGui::TextColored(COLOR_YELLOW, "%s", REDUNDANCY_ACTIVE_TEXT);
-        }
-        else
-        {
-            ImGui::TextColored(COLOR_GREEN, "%s", REDUNDANCY_OK_TEXT);
-        }
-    }
 }

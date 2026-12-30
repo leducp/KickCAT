@@ -4,7 +4,6 @@
 #include <functional>
 #include <set>
 #include <string>
-#include <unordered_map>
 #include <utility>
 #include <vector>
 
@@ -27,8 +26,7 @@ namespace kickcat::kickui
     // The cable feeding a node, by its two ends. label: scan index to the displayed S#.
     std::string cableName(TopologyInfo const& topo, int node, std::function<int(int)> const& label);
 
-    // The "Bus Topology" tab: legend, drawn graph (boxes + cables + break marks +
-    // break/heal context menu), text tree, and the clipboard/file export.
+    // The discovered wiring, drawn left to right: boxes, cables, break marks, and the menus on both.
     class TopologyView
     {
     public:
@@ -40,40 +38,42 @@ namespace kickcat::kickui
             std::function<void(int, int, bool)>  set_link_broken;          // sim S# pair -> break/heal
         };
 
-        // label maps a scan index to the displayed S#; bus_lost greys the ESM
-        // colours (stale states must not look live).
-        void render(BusSession& session, SimScene const& scene,
-                    std::function<int(int)> const& label, bool bus_lost, SimHooks const& sim);
+        struct Context
+        {
+            BusSession&              session;
+            SimScene const&          scene;
+            std::function<int(int)>  label;     // scan index to the displayed S#
+            std::function<void(int)> open;      // a slave was clicked
+            bool                     bus_lost;  // greys the states: stale ones must not look live
+            SimHooks                 sim;
+        };
+
+        // Refresh and Export, right aligned.
+        void buttons(Context const& context);
+        // What does not answer, then the graph and its legend.
+        void render(Context const& context);
 
     private:
-        int    label(int scan_index) const { return (*label_fn_)(scan_index); }
-        ImVec4 slaveStateColor(int slave_index) const;
-        bool   linkBroken(int a, int b) const;
+        struct Spot
+        {
+            int column = 0;
+            int row    = 0;
+        };
 
-        void renderEsmLegend();
-        void renderPortChips(TopologyNode const& node);
-        void drawTreeNode(TopologyInfo const& topo,
-                          std::unordered_map<uint16_t, std::vector<int>> const& children_of, int i);
-        float layoutNode(TopologyInfo const& topo,
-                         std::unordered_map<uint16_t, std::vector<int>> const& children_of,
-                         int i, int depth, float& next_col,
-                         std::vector<float>& col, std::vector<int>& row);
-        void renderGraph(TopologyInfo const& topo,
-                         std::unordered_map<uint16_t, std::vector<int>> const& children_of,
-                         std::vector<int> const& roots);
-        void exportText(TopologyInfo const& topo);
+        bool linkBroken(Context const& context, int a, int b) const;
+        void place(std::vector<std::vector<int>> const& children, int node, int column, int row, int& last_row);
+        void graph(Context const& context, TopologyInfo const& topo);
+        void node(Context const& context, TopologyNode const& node, ImVec2 at);
+        void redundantCable(Context const& context, TopologyInfo const& topo, ImVec2 tail, ImVec2 master, float bottom);
+        std::string redundancyText(Context const& context, TopologyInfo const& topo, bool all_answer) const;
+        void cableMenu(Context const& context);
+        void legend(Context const& context);
+        void exportText(Context const& context, TopologyInfo const& topo);
 
-        // Set at the top of render(); valid for the duration of the frame.
-        BusSession*     session_  = nullptr;
-        SimScene const* scene_    = nullptr;
-        std::function<int(int)> const* label_fn_ = nullptr;
-        bool            bus_lost_ = false;
-        SimHooks const* sim_      = nullptr;
-
-        std::string export_msg_;        // confirmation after Export topology
-        int  link_ctx_a_ = -1;          // cable picked for the break/heal popup
+        std::vector<Spot> spots_;       // per node
+        std::string export_msg_;        // confirmation after Export
+        int  link_ctx_a_ = -1;          // cable picked for the break/heal popup, -1 = the master
         int  link_ctx_b_ = -1;
-        bool link_ctx_master_ = false;
     };
 }
 
