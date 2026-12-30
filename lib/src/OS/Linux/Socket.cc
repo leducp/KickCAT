@@ -23,7 +23,7 @@ namespace kickcat
         {
             output += " (" + description + ")";
         }
-        return name;
+        return output;
     }
 
     std::vector<NetworkInterface> listInterfaces()

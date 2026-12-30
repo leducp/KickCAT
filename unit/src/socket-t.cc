@@ -24,3 +24,11 @@ TEST(DiagSocket, index_rolling)
         ASSERT_LT(index, mailbox::GATEWAY_MAX_REQUEST);
     }
 }
+
+
+#ifndef _WIN32 // there it needs the DLL of Npcap at load
+TEST(NetworkInterface, format_gives_the_name_and_the_description)
+{
+    ASSERT_EQ("eth0 (Intel I210)", (NetworkInterface{"eth0", "Intel I210"}.format()));
+}
+#endif
