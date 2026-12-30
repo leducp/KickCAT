@@ -505,12 +505,14 @@ namespace kickcat::kickui
         // Per-slave diagnostics, refreshed by the bus thread, copied by publishSnapshot
         // (all under state_mtx_). stats is published as-is; last_* are the previous
         // raw reads used to accumulate the deltas.
+        static constexpr int SILENT_READS = 3;   // then the slave is lost: one lost frame is not a loss
         struct SlaveDiag
         {
             SlaveErrorStats stats;
             uint8_t last_lost[4]  = {0, 0, 0, 0};
             uint8_t last_rxerr[4] = {0, 0, 0, 0};
             bool    clear = false;   // zero the slave's counters with the next read
+            int     silent = 0;      // reads in a row without an answer
         };
         std::vector<SlaveDiag>  slave_diag_;
 
@@ -524,6 +526,7 @@ namespace kickcat::kickui
             bool linked  = false;
         };
         DiagAnswer diag_answer_;
+        std::atomic<bool> bus_silent_{false};
 
         // Discrete bus->UI results (SDO-info/mapping/state-action). The bus-owning
         // thread emits Events; the UI thread drains them in update() into the

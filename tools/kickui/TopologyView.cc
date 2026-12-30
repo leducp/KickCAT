@@ -190,7 +190,7 @@ namespace kickcat::kickui
             ImGui::Separator();
             for (auto const& btn : STATE_BUTTONS)
             {
-                if (ImGui::MenuItem(btn.label))
+                if (ImGui::MenuItem(btn.label, nullptr, false, context.locked == nullptr))
                 {
                     context.session.requestSlaveState(node.index, static_cast<uint8_t>(btn.state));
                 }
