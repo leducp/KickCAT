@@ -13,7 +13,7 @@ namespace kickcat::kickui
 
     namespace
     {
-        constexpr float LABEL_WIDTH = 150.0f;
+        constexpr float LABEL_WIDTH = 130.0f;
 
         struct Box
         {

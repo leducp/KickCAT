@@ -925,7 +925,6 @@ namespace kickcat::kickui
         control->cmd_              = MotorControl::Command{};
         control->cmd_.mode         = static_cast<int>(config.mode);
         control->cmd_.source       = static_cast<int>(SetpointSource::Manual);
-        control->cmd_.target_state = static_cast<int>(State::SAFE_OP);
         {
             LockGuard f(control->fb_mtx_);
             control->fb_ = DriveFeedback{};
@@ -965,7 +964,6 @@ namespace kickcat::kickui
         control->session_  = this;
         control->is_drive_ = false;
         control->config_   = config;   // re-including updates the config, same as configureSlave
-        control->cmd_.target_state = static_cast<int>(State::SAFE_OP);  // UI mirror; generic slave has no Drive
     }
 
     OperateConfig BusSession::configOf(int slave_index) const
@@ -1006,19 +1004,23 @@ namespace kickcat::kickui
         }
         if (any)
         {
-            // A Motor command replaces the whole runtime command: the UI mirror must carry the
-            // same target, or the next Enable would pull the slave back to the old one.
             {
                 LockGuard lock(controls_mtx_);
                 for (auto& c : controls_)
                 {
-                    c->cmd_.target_state = static_cast<int>(target);
+                    c->cmd_.enable = false;   // an Enable belongs to the run it was asked in
+                    LockGuard f(c->fb_mtx_);
+                    c->fb_ = DriveFeedback{};
                 }
             }
             // Ask the bus thread to leave the idle phase and enter rtLoop().
+            LockGuard lock(sdo_mtx_);
+            sdo_queue_.erase(std::remove_if(sdo_queue_.begin(), sdo_queue_.end(), [](SdoCommand const& c)
+            {
+                return c.kind == SdoCommand::Kind::Motor;
+            }), sdo_queue_.end());
             operate_target_    = static_cast<int>(target);
             operate_requested_ = true;
-            LockGuard lock(sdo_mtx_);
             sdo_cv_.signal();
         }
     }
@@ -1140,13 +1142,14 @@ namespace kickcat::kickui
             CoE::CiA::DS402::UnitConfig pending_units;  // last live unit change
             bool units_dirty     = false;
             double      jog_accum    = 0.0;
+            double      jog_rate     = 0.0;   // current jog rate, on its way to the commanded one
+            double      held         = 0.0;   // where the drive was when it was asked to hold (0 in CSV and CST)
+            bool        restart      = true;  // the setpoint changed hands: start again from the drive
             double      ramped       = 0.0;   // current manual-ramp position (SI)
             double      last_target  = 0.0;
             nanoseconds gen_start{0};
-            int  prev_source     = -1;
-            bool was_enabled     = false;
-            bool prev_cmd_enable = false;
-            bool seeded          = false;
+            int  canceled_enable = 0;       // enable_count of the last Enable dropped
+            bool was_faulted     = false;
             int  current_state   = static_cast<int>(State::PRE_OP);
         };
 
@@ -1352,6 +1355,15 @@ namespace kickcat::kickui
 
             uint64_t jitter_rng = 0x9e3779b97f4a7c15ull ^ static_cast<uint64_t>(cycle_ms);  // xorshift64 state
 
+            auto cancel_enable = [](DriveRuntime& r)
+            {
+                r.cmd.enable      = false;
+                r.canceled_enable = r.cmd.enable_count;
+            };
+
+            // A jog stops by itself when the window that asked for it does not refresh any more.
+            constexpr nanoseconds JOG_LASTS = 300ms;
+
             // Apply one queued motor/units command to its DriveRuntime (latest-wins).
             auto apply_motor = [&](SdoCommand const& c)
             {
@@ -1360,7 +1372,15 @@ namespace kickcat::kickui
                     if (r.control->slave_index_ != c.slave_index) { continue; }
                     if (c.kind == SdoCommand::Kind::Motor)
                     {
+                        MotorCmd const last = r.cmd;
                         r.cmd = c.motor;
+                        r.cmd.target_state = last.target_state;   // the State commands own it
+                        r.restart = r.restart or (r.cmd.source != last.source) or (r.cmd.mode != last.mode)
+                                 or (r.cmd.hold and not last.hold) or (r.cmd.enable_count != last.enable_count);
+                        if (r.cmd.enable_count == r.canceled_enable)
+                        {
+                            r.cmd.enable = false;
+                        }
                     }
                     else  // MotorUnits
                     {
@@ -1422,6 +1442,7 @@ namespace kickcat::kickui
 
                     if (r.units_dirty)
                     {
+                        r.restart = true;
                         try
                         {
                             drive.setUnits(r.pending_units);
@@ -1433,6 +1454,14 @@ namespace kickcat::kickui
                         r.units_dirty = false;
                     }
 
+                    bool const faulted = (drive.statusWord() & CoE::CiA::DS402::status::masks::FAULT_MODE) != 0;
+                    constexpr int OP = static_cast<int>(State::OPERATIONAL);
+                    if ((faulted and not r.was_faulted) or (r.current_state != OP) or (r.cmd.target_state != OP))
+                    {
+                        cancel_enable(r);
+                    }
+                    r.was_faulted = faulted;
+
                     // The bus-owned command set for this tick (fed by the queue).
                     MotorControl::Command cmd = r.cmd;
 
@@ -1442,65 +1471,57 @@ namespace kickcat::kickui
                     bool velocity_mode = (m == control::VELOCITY_CYCLIC);
                     bool torque_mode   = (m == control::TORQUE_CYCLIC);
 
-                    // Seed the command to the actual position the instant enable is
-                    // commanded (marvin sets target_position = actual_position right
-                    // before enable()): a CSP drive faults if commanded a step.
-                    bool enable_now = cmd.enable;
-                    if (enable_now and not r.prev_cmd_enable)
+                    // What the setpoint runs on belongs to the previous source, mode, unit or run. A CSP drive
+                    // faults if commanded a step: follow the drive until it is enabled.
+                    bool const enable_now = cmd.enable;
+                    int const source = cmd.source;
+                    if (r.restart or not drive.isEnabled())
                     {
-                        double seed = 0.0;
-                        if (position_mode) { seed = drive.actualPosition(); }
-                        cmd.manual_target  = seed;         // this tick
-                        r.cmd.manual_target = seed;        // persist for the next ticks
-                        r.jog_accum = drive.actualPosition();
-                        r.ramped    = seed;
+                        r.held = 0.0;
+                        if (position_mode)
+                        {
+                            r.held = drive.actualPosition();
+                        }
+                        r.ramped    = r.held;
+                        r.jog_accum = r.held;
+                        r.jog_rate  = 0.0;
                         r.gen_start = now();
+                        r.restart   = false;
                     }
-
-                    int source = cmd.source;
+                    double target = cmd.manual_target;
+                    if (cmd.hold)
+                    {
+                        target = r.held;
+                    }
+                    auto slew = [dt](double from, double to, double rate)
+                    {
+                        if (rate <= 0.0)
+                        {
+                            return to;
+                        }
+                        return from + std::clamp(to - from, -rate * dt, rate * dt);
+                    };
                     double si_target = 0.0;
                     if (source == static_cast<int>(SetpointSource::Manual))
                     {
                         // Slew toward the manual target at the ramp rate so a new
                         // setpoint never steps (which would fault a CSP drive).
-                        double tgt  = cmd.manual_target;
-                        double rate = cmd.manual_ramp;
-                        if (rate > 0.0)
-                        {
-                            double step  = rate * dt;
-                            double delta = tgt - r.ramped;
-                            if (delta >  step) { delta =  step; }
-                            if (delta < -step) { delta = -step; }
-                            r.ramped += delta;
-                        }
-                        else
-                        {
-                            r.ramped = tgt;
-                        }
+                        r.ramped  = slew(r.ramped, target, cmd.manual_ramp);
                         si_target = r.ramped;
                     }
                     else if (source == static_cast<int>(SetpointSource::Jog))
                     {
-                        if (r.prev_source != source) { r.jog_accum = drive.actualPosition(); }
-                        if (position_mode) { r.jog_accum += cmd.jog_rate * dt; si_target = r.jog_accum; }
-                        else               { si_target = cmd.jog_rate; }
+                        double rate = cmd.jog_rate;
+                        if (now() > cmd.jog_at + JOG_LASTS)
+                        {
+                            rate = 0.0;
+                        }
+                        r.jog_rate = slew(r.jog_rate, rate, cmd.jog_ramp);
+                        if (position_mode) { r.jog_accum += r.jog_rate * dt; si_target = r.jog_accum; }
+                        else               { si_target = r.jog_rate; }
                     }
                     else  // Generator
                     {
-                        // Reset the phase origin (and re-center on the actual
-                        // position) when the generator is first selected, so the
-                        // waveform starts at zero -- mirrors marvin resetting
-                        // start_time/initial_position when the sine begins.
-                        if (r.prev_source != source)
-                        {
-                            r.gen_start = now();
-                            if (position_mode)
-                            {
-                                double a = drive.actualPosition();
-                                cmd.manual_target  = a;
-                                r.cmd.manual_target = a;
-                            }
-                        }
                         double t     = seconds_f(elapsed_time(r.gen_start)).count();
                         double amp   = cmd.gen_amp;
                         double phase = tau * cmd.gen_freq * t;
@@ -1514,10 +1535,9 @@ namespace kickcat::kickui
                         }
                         else { wave = amp * (2.0 / pi) * std::asin(std::sin(phase)); }
                         double center = cmd.gen_offset;
-                        if (position_mode) { center = cmd.manual_target; }
+                        if (position_mode) { center = target; }
                         si_target = center + wave;
                     }
-                    r.prev_source = source;
 
                     if (position_mode)
                     {
@@ -1540,10 +1560,7 @@ namespace kickcat::kickui
 
                     if (enable_now) { drive.enable(); }
                     else            { drive.disable(); }
-                    r.prev_cmd_enable = enable_now;
                     drive.update();
-                    if (drive.isFaulted() and r.was_enabled) { r.cmd.enable = false; }
-                    r.was_enabled = drive.isEnabled();
                     r.last_target = si_target;
                 }
 
@@ -1629,6 +1646,7 @@ namespace kickcat::kickui
                     r.control->fb_.target            = r.last_target;
                     r.control->fb_.enabled           = drive.isEnabled();
                     r.control->fb_.faulted           = drive.isFaulted();
+                    r.control->fb_.canceled_enable   = r.canceled_enable;
                     r.control->fb_.operational       = (r.current_state == static_cast<int>(State::OPERATIONAL));
                 }
 
@@ -1702,21 +1720,6 @@ namespace kickcat::kickui
                         bus->waitForState(slave, static_cast<State>(step_state), 1000ms, rt_cyclic);
                         r.current_state = step_state;
                         setSlaveState(r.control->slave_index_, static_cast<uint8_t>(step_state));
-
-                        bool pd_now = (step_state == static_cast<int>(State::SAFE_OP))
-                                   or (step_state == static_cast<int>(State::OPERATIONAL));
-                        if (not r.seeded and pd_now and r.drive)
-                        {
-                            double seed = 0.0;
-                            if (static_cast<control::ControlMode>(r.cmd.mode) == control::POSITION_CYCLIC)
-                            {
-                                seed = r.drive->actualPosition();
-                            }
-                            r.cmd.manual_target = seed;
-                            r.jog_accum = r.drive->actualPosition();
-                            r.ramped    = seed;
-                            r.seeded    = true;
-                        }
                     }
                     catch (std::exception const& e)
                     {
@@ -1735,6 +1738,15 @@ namespace kickcat::kickui
                 if (al_status_dirty_.exchange(false))
                 {
                     refreshSlaveStates();
+                    for (auto& r : rts)
+                    {
+                        int const seen = bus->slaves().at(r.control->slave_index_).al_status & State::MASK_STATE;
+                        if ((seen != static_cast<int>(State::INVALID)) and (seen != r.current_state))
+                        {
+                            r.current_state    = seen;   // it stays there until a state is requested again
+                            r.cmd.target_state = seen;
+                        }
+                    }
                 }
                 // NOTE: no diagnostics sweep (error counters / topology re-read) in the
                 // cyclic loop -- those do synchronous register reads that stall the PDO
@@ -2390,7 +2402,7 @@ namespace kickcat::kickui
             }
             if (enabled)
             {
-                c->enable(false);
+                c->disable();
             }
         }
         // INIT tears down the mailbox/FMMU config; the cyclic loop can't take an
@@ -2401,12 +2413,6 @@ namespace kickcat::kickui
         if ((target == State::INIT) and rt_running_ and c)
         {
             backToPreOp();
-        }
-        // Keep the UI mirror coherent: a later motor verb must not carry a stale
-        // target_state and silently revert this request.
-        if (c)
-        {
-            c->cmd_.target_state = static_cast<int>(target);
         }
         // The cyclic loop translates this into the per-drive runtime when it
         // operates the slave; otherwise it runs as a mailbox transition.

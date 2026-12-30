@@ -474,7 +474,7 @@ namespace kickcat::kickui
                 auto motor = session_.motor(i);
                 if (motor and devices[i].isMotor())
                 {
-                    motor->enable(false);
+                    motor->disable();
                 }
             }
         }
