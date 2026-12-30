@@ -139,12 +139,15 @@ namespace kickcat::kickui
     {
         std::vector<int> upstream;      // entry port per node (-1 = no communicating port)
         std::vector<int> parent_port;   // port on the parent feeding this node (-1 = root)
+        int ring_node = -1;             // where the redundant cable of the master comes back, -1 = no ring
+        int ring_port = -1;
     };
 
     // The bus topology discovered from the master's point of view.
     struct TopologyInfo
     {
         std::vector<TopologyNode> nodes;   // in bus (discovery) order
+        int                       ring_exit = -1;   // closed ring: slaves before the redundant cable, -1 = no closed ring
         bool                      valid = false;
         std::string               error;  // set when the tree could not be derived
         PortRouting               routing;

@@ -24,6 +24,8 @@ namespace kickcat::kickui
     // State of the cable feeding a node, told by the node, else by its parent. Unknown when neither answers.
     enum class LinkState { up, down, unknown };
     LinkState linkState(TopologyInfo const& topo, int node);
+    // The cable feeding a node, by its two ends. label: scan index to the displayed S#.
+    std::string cableName(TopologyInfo const& topo, int node, std::function<int(int)> const& label);
 
     // The "Bus Topology" tab: legend, drawn graph (boxes + cables + break marks +
     // break/heal context menu), text tree, and the clipboard/file export.

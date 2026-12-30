@@ -73,7 +73,7 @@ namespace kickcat::kickui
         // (getTopology). Runs on whichever thread currently owns the bus. With
         // refetch the DL status is re-read from the wire first (live refresh);
         // at connect time bus.init() has already populated it.
-        TopologyInfo computeTopology(Bus& bus, bool refetch)
+        TopologyInfo computeTopology(Bus& bus, Link& link, bool refetch)
         {
             TopologyInfo info;
             auto& slaves = bus.slaves();
@@ -90,7 +90,13 @@ namespace kickcat::kickui
             std::unordered_map<uint16_t, uint16_t> parents;
             try
             {
-                parents = getTopology(slaves);   // child address -> parent address
+                std::size_t exit = slaves.size();
+                if (link.isRingClosed())
+                {
+                    exit = ringExit(link, slaves);
+                    info.ring_exit = static_cast<int>(exit);
+                }
+                parents = getTopology(slaves, exit);   // child address -> parent address
                 info.valid = true;
             }
             catch (std::exception const& e)
@@ -569,24 +575,8 @@ namespace kickcat::kickui
             try
             {
                 auto [nominal, redundancy] = createSockets(interface_name, redundant_interface);
-                auto report_redundancy = [this]{ redundancy_active_ = true; };
-                auto link = std::make_shared<Link>(nominal, redundancy, report_redundancy);
+                auto link = std::make_shared<Link>(nominal, redundancy, []{});
                 link->setTimeout(2ms);
-
-                if (not redundant_interface.empty())
-                {
-                    // Probe the ring once: if the redundant port answers, the wire
-                    // is intact. A probe failure is non-fatal -- the nominal path
-                    // still runs, just without a backup.
-                    try
-                    {
-                        link->checkRedundancyNeeded();
-                    }
-                    catch (std::exception const& e)
-                    {
-                        set_status(std::string("Redundancy probe failed: ") + e.what());
-                    }
-                }
 
                 auto bus = std::make_unique<Bus>(link);
                 bus->configureWaitLatency(1ms, 10ms);
@@ -700,7 +690,8 @@ namespace kickcat::kickui
                     devices.push_back(std::move(dev));
                 }
 
-                TopologyInfo topo = computeTopology(*bus, false);
+                TopologyInfo topo = computeTopology(*bus, *link, false);
+                redundancy_active_ = link->hasRedundancy() and (not link->isRingClosed());
 
                 {
                     LockGuard lock(mtx_);
@@ -1335,6 +1326,9 @@ namespace kickcat::kickui
             double const dt = cycle_ms * 1.0e-3;
 
             int consecutive_pd_errors = 0;
+            // The links' health travels with the cyclic frames, one slave per cycle: no extra round trip.
+            nanoseconds next_diagnostics = now();
+            std::size_t diagnosed = 0;
             constexpr int PD_ERROR_LIMIT = 1000;  // ~1 s of dead bus at 1 ms
 
             MailboxSequencer sequencer(*bus);
@@ -1564,6 +1558,13 @@ namespace kickcat::kickui
                     r.last_target = si_target;
                 }
 
+                if ((now() >= next_diagnostics) and (diagnosed >= bus->slaves().size()))
+                {
+                    next_diagnostics = now() + 500ms;
+                    diagnosed = 0;
+                }
+                bool const diagnose = diagnosed < bus->slaves().size();
+
                 // Exchange every drive's process data in the same frame batch.
                 bool any_pd = pd_active_any();
                 std::string cyclic_error;
@@ -1589,6 +1590,10 @@ namespace kickcat::kickui
                     {
                         sequencer.step(bus_error);   // generic: pumps EVERY slave's mailbox
                     }
+                    if (diagnose)
+                    {
+                        requestDiagnostics(diagnosed);
+                    }
                     bus->finalizeDatagrams();
                     bus->processAwaitingFrames();
                     // Explicit FPRD SM-status check + read/write for every slave (covers
@@ -1605,6 +1610,12 @@ namespace kickcat::kickui
                 {
                     ++consecutive_pd_errors;
                     cyclic_error = e.what();
+                    diag_answer_ = DiagAnswer{};
+                }
+                if (diagnose)
+                {
+                    collectDiagnostics(diagnosed);
+                    ++diagnosed;
                 }
 
                 for (auto& r : rts)
@@ -1748,10 +1759,8 @@ namespace kickcat::kickui
                         }
                     }
                 }
-                // NOTE: no diagnostics sweep (error counters / topology re-read) in the
-                // cyclic loop -- those do synchronous register reads that stall the PDO
-                // and risk the SM watchdog (OP->SAFE-OP flap). Diagnostics refresh only
-                // in the idle phase, which is the connect-and-scan path the UI uses.
+                // NOTE: no synchronous register read here (topology re-read): it would stall
+                // the PDO and risk the SM watchdog (OP->SAFE-OP flap).
 
                 // Leaving the cyclic phase (backToPreOp, or an INIT request that
                 // just stopped it): leave the queue untouched. A State command
@@ -1960,7 +1969,7 @@ namespace kickcat::kickui
             case SdoCommand::Kind::State:       { executeState(cmd.slave_index, cmd.state, cyclic); break; }
             case SdoCommand::Kind::ReadMapping: { executeReadMapping(cmd.slave_index, cyclic); break; }
             case SdoCommand::Kind::Topology:    { executeTopology(cyclic); break; }
-            case SdoCommand::Kind::ClearErrors: { diag_clear_pending_ = true; refreshDiagnostics(); break; }  // apply now, any phase
+            case SdoCommand::Kind::ClearErrors: { resetDiagnostics(); break; }
             case SdoCommand::Kind::Read:
             case SdoCommand::Kind::Write:       { executeSdo(cmd, cyclic); break; }
             case SdoCommand::Kind::FoeRead:
@@ -2102,19 +2111,21 @@ namespace kickcat::kickui
         {
             return;
         }
-        TopologyInfo info = computeTopology(*bus_, true);  // re-read DL status from the wire
+        TopologyInfo info = computeTopology(*bus_, *link_, true);  // re-read DL status from the wire
         LockGuard lock(topo_mtx_);
         bool const silent = std::any_of(info.nodes.begin(), info.nodes.end(), [](TopologyNode const& node) { return not node.answers; });
-        if (silent and (topology_.nodes.size() == info.nodes.size()))
+        bool const ring_lost = (topology_.ring_exit >= 0) and (info.ring_exit < 0);
+        if ((silent or ring_lost) and (topology_.nodes.size() == info.nodes.size()))
         {
-            // The wiring cannot be derived without the silent slaves: keep the one last seen.
+            // The wiring cannot be derived without the silent slaves or from a cut ring: keep the one last seen.
             for (std::size_t i = 0; i < info.nodes.size(); ++i)
             {
                 info.nodes[i].parent_address = topology_.nodes[i].parent_address;
             }
-            info.routing = topology_.routing;
-            info.valid   = topology_.valid;
-            info.error   = topology_.error;
+            info.routing   = topology_.routing;
+            info.ring_exit = topology_.ring_exit;
+            info.valid     = topology_.valid;
+            info.error     = topology_.error;
         }
         topology_ = std::move(info);
     }
@@ -2170,71 +2181,145 @@ namespace kickcat::kickui
 
     void BusSession::refreshDiagnostics()
     {
-        Bus* bus = bus_.get();
-        if (bus == nullptr)
+        for (std::size_t i = 0; bus_ and (i < bus_->slaves().size()); ++i)
         {
-            return;
+            try
+            {
+                requestDiagnostics(i);
+                bus_->processAwaitingFrames();
+            }
+            catch (std::exception const&)
+            {
+                return;   // a dead/garbled bus: keep the last good diagnostics
+            }
+            collectDiagnostics(i);
         }
-        auto noerr = [](DatagramState const&){};
-        try
-        {
-            bus->sendRefreshErrorCounters(noerr);   // FPRD per slave -> slave.error_counters
-            bus->processAwaitingFrames();
-        }
-        catch (std::exception const&)
-        {
-            return;   // a dead/garbled bus: keep the last good diagnostics
-        }
+    }
 
-        bool const manual = diag_clear_pending_;
-        diag_clear_pending_ = false;
-        bool need_clear = manual;
-        constexpr uint8_t HIGH_WATER = 0xC0;   // clear before the uint8 saturates at 0xFF
-
-        auto& slaves = bus->slaves();
+    void BusSession::requestDiagnostics(std::size_t index)
+    {
+        bool clear = false;
         {
             LockGuard lock(state_mtx_);
-            slave_diag_.resize(slaves.size());
-            for (size_t i = 0; i < slaves.size(); ++i)
+            slave_diag_.resize(bus_->slaves().size());
+            clear = slave_diag_[index].clear;
+        }
+
+        Slave& slave = bus_->slaves()[index];
+        diag_answer_ = DiagAnswer{};
+        diag_answer_.slave = index;
+        auto no_answer = [](DatagramState const&){};
+        uint32_t const address = createAddress(slave.address, reg::ERROR_COUNTERS);
+        auto count = [this](DatagramHeader const*, uint8_t const* data, uint16_t wkc)
+        {
+            if (wkc != 1)
             {
-                SlaveDiag& d = slave_diag_[i];
-                ErrorCounters const& cur = slaves[i].errorCounters();
-                d.stats.al_status_code = slaves[i].al_status_code;  // valid when the AL error bit is set
-                if (manual)
+                return DatagramState::INVALID_WKC;
+            }
+            std::memcpy(&diag_answer_.counters, data, sizeof(ErrorCounters));
+            diag_answer_.counted = true;
+            return DatagramState::OK;
+        };
+        link_->addDatagram(Command::FPRD, address, nullptr, sizeof(ErrorCounters), count, no_answer);
+        if (clear)
+        {
+            // Right behind the read: no loss falls between the two.
+            ErrorCounters const zero{};
+            auto cleared = [this](DatagramHeader const*, uint8_t const*, uint16_t wkc)
+            {
+                diag_answer_.cleared = (wkc == 1);
+                return DatagramState::OK;
+            };
+            link_->addDatagram(Command::FPWR, address, &zero, sizeof(ErrorCounters), cleared, no_answer);
+        }
+        diag_answer_.linked = true;
+        bus_->sendGetDLStatus(slave, [this, index](DatagramState const&)
+        {
+            if (diag_answer_.slave == index)
+            {
+                diag_answer_.linked = false;
+            }
+        });
+    }
+
+    void BusSession::collectDiagnostics(std::size_t index)
+    {
+        redundancy_active_ = link_->hasRedundancy() and (not link_->isRingClosed());
+        Slave const& slave = bus_->slaves()[index];
+        {
+            LockGuard lock(topo_mtx_);
+            for (TopologyNode& node : topology_.nodes)
+            {
+                if (node.index != static_cast<int>(index))
                 {
-                    for (int p = 0; p < 4; ++p) { d.stats.lost_total[p] = 0; d.stats.rxerr_total[p] = 0; }
-                    d.stats.saturated = false;
+                    continue;
+                }
+                node.answers = diag_answer_.linked;
+                if (node.answers)
+                {
+                    node.open_ports = slave.countOpenPorts();
                 }
                 for (int p = 0; p < 4; ++p)
                 {
-                    // Accumulate the monotone delta; a drop means it was cleared.
-                    uint8_t ll = cur.lost_link[p];
-                    uint8_t dll = ll;
-                    if (ll >= d.last_lost[p]) { dll = ll - d.last_lost[p]; }
-                    d.stats.lost_total[p] += dll;
-                    d.last_lost[p]         = ll;
-
-                    uint8_t rx = cur.rx[p].invalid_frame;
-                    uint8_t drx = rx;
-                    if (rx >= d.last_rxerr[p]) { drx = rx - d.last_rxerr[p]; }
-                    d.stats.rxerr_total[p] += drx;
-                    d.last_rxerr[p]         = rx;
-
-                    if ((ll >= HIGH_WATER) or (rx >= HIGH_WATER)) { need_clear = true; }
-                    if ((ll == 0xFF) or (rx == 0xFF))             { d.stats.saturated = true; }
+                    node.port_loop[p] = node.answers and slave.dl_status.loop(p);
+                    node.port_com[p]  = node.answers and slave.dl_status.communication(p);
                 }
             }
         }
 
-        if (need_clear)
+        LockGuard lock(state_mtx_);
+        SlaveDiag& d = slave_diag_[index];
+        d.stats.al_status_code = slave.al_status_code;  // valid when the AL error bit is set
+        if (diag_answer_.counted)
         {
-            try { bus->clearErrorCounters(); }   // broadcast write; throws on WKC short -- tolerated
-            catch (std::exception const&) {}
-            LockGuard lock(state_mtx_);
-            for (auto& d : slave_diag_)
+            constexpr uint8_t HIGH_WATER = 0xC0;   // clear before the uint8 saturates at 0xFF
+            auto accumulate = [&d](uint64_t& total, uint8_t& last, uint8_t raw)
             {
-                for (int p = 0; p < 4; ++p) { d.last_lost[p] = 0; d.last_rxerr[p] = 0; }
+                // A drop means the counter was cleared.
+                uint8_t delta = raw;
+                if (raw >= last)
+                {
+                    delta = raw - last;
+                }
+                last = raw;
+                total += delta;
+                if (raw >= HIGH_WATER)
+                {
+                    d.clear = true;
+                }
+                if (raw == 0xFF)
+                {
+                    d.stats.saturated = true;
+                }
+            };
+            for (int p = 0; p < 4; ++p)
+            {
+                accumulate(d.stats.lost_total[p], d.last_lost[p], diag_answer_.counters.lost_link[p]);
+                accumulate(d.stats.rxerr_total[p], d.last_rxerr[p], diag_answer_.counters.rx[p].invalid_frame);
             }
+        }
+        if (diag_answer_.cleared)
+        {
+            d.clear = false;
+            for (int p = 0; p < 4; ++p)
+            {
+                d.last_lost[p]  = 0;
+                d.last_rxerr[p] = 0;
+            }
+        }
+    }
+
+    void BusSession::resetDiagnostics()
+    {
+        LockGuard lock(state_mtx_);
+        for (SlaveDiag& d : slave_diag_)
+        {
+            for (int p = 0; p < 4; ++p)
+            {
+                d.stats.lost_total[p]  = 0;
+                d.stats.rxerr_total[p] = 0;
+            }
+            d.stats.saturated = false;
         }
     }
 
