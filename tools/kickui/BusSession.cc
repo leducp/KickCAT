@@ -466,7 +466,7 @@ namespace kickcat::kickui
         snap->dc.active            = dc_active_;
         snap->dc.locked            = dc_locked_;
         snap->dc.phase_error_ns    = dc_phase_error_ns_;
-        snap->dc.phase_peak_ns     = dc_phase_peak_ns_;
+        snap->dc.phase_peak_ns     = dc_phase_peak_ns_.exchange(0);
         snap->dc.filtered_error_ns = dc_filtered_error_ns_;
         snap->dc.samples           = dc_pll_samples_;
         snap->dc.overran           = dc_overran_;
@@ -1692,14 +1692,10 @@ namespace kickcat::kickui
                     dc_pll_samples_.store(timer.pll().samples());
                     dc_overran_.store(timer.overran());
 
-                    // Decaying peak-hold of |phase error|, tracked on the RT thread so it catches
-                    // every cycle's spike (the UI samples far slower). Fades over ~1 s so a spike
-                    // stays visible long enough to read, then relaxes back toward the live error.
-                    int64_t peak = dc_phase_peak_ns_.load();
-                    int64_t const abs_pe = std::llabs(pe);
-                    peak -= peak / 1024;
-                    if (abs_pe > peak) { peak = abs_pe; }
-                    dc_phase_peak_ns_.store(peak);
+                    if (std::llabs(pe) > std::llabs(dc_phase_peak_ns_.load()))
+                    {
+                        dc_phase_peak_ns_.store(pe);
+                    }
                 }
             };
 

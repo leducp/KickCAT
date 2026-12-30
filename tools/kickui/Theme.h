@@ -92,7 +92,6 @@ namespace kickcat::kickui
 
     // Page header, sections and rows. A row's control fills the rest of the line.
     void pageHeader(char const* title, char const* lead);
-    void section(char const* title, char const* aside = nullptr);
     void row(char const* label, bool off = false);
     // A section closed until the user opens it. Its content needs no pop.
     bool fold(char const* label);

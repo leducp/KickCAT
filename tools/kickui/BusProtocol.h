@@ -246,7 +246,7 @@ namespace kickcat::kickui
         bool     active          = false;  // DC on and the loop is disciplining
         bool     locked          = false;  // PLL has held phase lock
         int64_t  phase_error_ns  = 0;      // last raw wrapped phase error
-        int64_t  phase_peak_ns   = 0;      // decaying peak |phase error| (RT-tracked, ~1s fade)
+        int64_t  phase_peak_ns   = 0;      // phase error farthest from 0 of all the cycles since the last snapshot
         int64_t  filtered_error_ns = 0;    // EMA-filtered phase error
         uint64_t samples         = 0;      // PLL samples since bring-up
         bool     overran         = false;  // last cycle woke late

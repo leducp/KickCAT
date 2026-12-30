@@ -397,18 +397,6 @@ namespace kickcat::kickui
         ImGui::Separator();
     }
 
-    void section(char const* title, char const* aside)
-    {
-        ImGui::Spacing();
-        ImGui::TextUnformatted(title);
-        if (aside != nullptr)
-        {
-            ImGui::SameLine();
-            muted(aside);
-        }
-        ImGui::Spacing();
-    }
-
     void row(char const* label, bool off)
     {
         ImU32 shade = color::MUTED;

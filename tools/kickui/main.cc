@@ -4,6 +4,7 @@
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
+#include <deque>
 #include <filesystem>
 #include <memory>
 #include <string>
@@ -2127,159 +2128,225 @@ namespace kickcat::kickui
 
         void clocksPage()
         {
-            auto snap = session_.snapshot();
+            auto const snap = session_.snapshot();
             bool const active = snap and snap->dc.active;
             heading("Distributed clocks");
+            ImGui::SameLine();
+            DcState const state = dcState();
+            char const* pll = "Off";
+            if (dc_enable_)
+            {
+                pll = "Not running";
+            }
             if (active)
             {
-                ImGui::SameLine();
-                DcStats const& dc = snap->dc;
-                if (dc.locked)
+                pll = "PLL acquiring";
+                if (snap->dc.locked)
                 {
-                    pill("PLL locked", Tone::ok);
-                }
-                else
-                {
-                    pill("PLL acquiring", Tone::warn);
-                }
-                if (dc.overran)
-                {
-                    ImGui::SameLine();
-                    pill("Cycle overrun", Tone::bad);
+                    pll = "PLL locked";
                 }
             }
-            note("The master's cycle is phase-locked to the DC reference clock. Phase error is how far each "
-                 "wake-up lands from its target instant; the PLL drives it to zero.");
-            ImGui::Separator();
+            pill(pll, state.tone);
+            if (active and snap->dc.overran)
+            {
+                ImGui::SameLine();
+                pill("Cycle overrun", Tone::bad);
+            }
+            note("The master's cycle is phase-locked to the reference clock. Phase error is how far each wake-up lands from its target instant.");
+
+            float const gap = px(14.0f);
+            float width = ImGui::GetContentRegionAvail().x;
+            if (onSimulator())
+            {
+                width = (width - gap) / 2.0f;
+            }
+            referenceCard(width);
+            if (onSimulator())
+            {
+                ImGui::SameLine(0.0f, gap);
+                jitterCard(width);
+            }
 
             if (not active)
             {
-                info("Distributed clocks are not disciplining. Enable DC on the connect page and operate the bus.");
+                char const* why = "Distributed clocks are not disciplining: the cyclic loop is stopped. Set the bus to SAFE-OP or OP to start it.";
+                if (not dc_enable_)
+                {
+                    why = "Distributed clocks are off. Disconnect, then enable them on the connect page.";
+                }
+                else if (bus_lost_)
+                {
+                    why = "Distributed clocks are not disciplining: the bus is not responding.";
+                }
+                info(why);
                 dc_phase_history_.clear();
                 dc_filt_history_.clear();
                 return;
             }
-            DcStats const& dc = snap->dc;
+            phaseError(snap->dc);
+        }
 
-            // The RT loop updates far faster than we render: sample at 10 Hz so the numbers
-            // stay readable and the plot comparable.
-            constexpr size_t MAX_SAMPLES = 480;   // ~48 s of history at 10 Hz
-            double const t = ImGui::GetTime();
-            if (t >= dc_next_sample_t_)
+        // The first slave with distributed clocks, null when there is none.
+        Device const* dcReference()
+        {
+            for (Device const& d : session_.devices())
             {
-                dc_next_sample_t_ = t + 0.1;
-                dc_disp_phase_ns_ = dc.phase_error_ns;
-                dc_disp_filt_ns_  = dc.filtered_error_ns;
-                dc_phase_history_.push_back(static_cast<float>(dc.phase_error_ns) / 1000.0f);
-                dc_filt_history_.push_back(static_cast<float>(dc.filtered_error_ns) / 1000.0f);
-                if (dc_phase_history_.size() > MAX_SAMPLES)
+                if (d.has_dc)
                 {
-                    dc_phase_history_.erase(dc_phase_history_.begin(), dc_phase_history_.end() - MAX_SAMPLES);
+                    return &d;
                 }
-                if (dc_filt_history_.size() > MAX_SAMPLES)
+            }
+            return nullptr;
+        }
+
+        void referenceCard(float width)
+        {
+            beginCard("##reference", width);
+            row("Reference clock");
+            Device const* reference = dcReference();
+            if (reference == nullptr)
+            {
+                ImGui::TextUnformatted("None: no slave has distributed clocks");
+            }
+            else
+            {
+                ImGui::Text("S%d %s", slaveLabel(reference->index), reference->name.c_str());
+                ImGui::SetItemTooltip("The first slave with distributed clocks");
+            }
+            row("SYNC0 period");
+            if (dc_enable_)
+            {
+                ImGui::Text("%d ms", cycle_ms_);
+                ImGui::SameLine();
+                muted("the bus cycle");
+            }
+            else
+            {
+                ImGui::TextUnformatted("Off");
+            }
+            endCard();
+        }
+
+        // Tests the PLL: the phase error below should stay locked.
+        void jitterCard(float width)
+        {
+            beginCard("##jitter", width);
+            row("Master jitter");
+            if (ImGui::SliderInt("##master_jitter", &dc_master_jitter_us_, 0, 200, "%d us"))
+            {
+                session_.setMasterJitter(static_cast<int64_t>(dc_master_jitter_us_) * 1000);
+            }
+            ImGui::SetItemTooltip("Delays each cyclic frame sent by KickUI by a random time from 0 to the set value.\n"
+                                  "The phase error below should stay locked. Back to 0 at disconnect.");
+#ifdef __linux__
+            char const* reason = nullptr;
+            if (not sim_proc_.running())
+            {
+                reason = "Needs the simulator started by KickUI";
+            }
+            row("Sim clock jitter", reason != nullptr);
+            beginGreyed(reason);
+            if (ImGui::SliderInt("##sim_jitter", &dc_sim_jitter_us_, 0, 200, "%d us"))
+            {
+                sim_proc_.setClockJitter(0, static_cast<int64_t>(dc_sim_jitter_us_) * 1000);
+            }
+            endGreyed(reason);
+            if (reason == nullptr)
+            {
+                ImGui::SetItemTooltip("Shifts the reference clock of the simulated slave by a random time from 0 to the set value.\n"
+                                      "The phase error below should stay locked. Back to 0 at disconnect.");
+            }
+#endif
+            endCard();
+        }
+
+        static std::string phaseText(int64_t ns)
+        {
+            char text[32];
+            if (ns < 1000)
+            {
+                std::snprintf(text, sizeof(text), "%lld ns", static_cast<long long>(ns));
+            }
+            else
+            {
+                std::snprintf(text, sizeof(text), "%.1f us", static_cast<double>(ns) / 1000.0);
+            }
+            return text;
+        }
+
+        void phaseError(DcStats const& dc)
+        {
+            constexpr double      SAMPLE_PERIOD_S = 0.02;
+            constexpr std::size_t MAX_SAMPLES     = 1000;   // 20 s
+            constexpr std::size_t MAX_SECONDS     = 20;
+            double const t = ImGui::GetTime();
+            if (t > dc_next_sample_t_ + 0.5)    // another page was shown: start again
+            {
+                dc_phase_history_.clear();
+                dc_filt_history_.clear();
+                dc_maxima_.clear();
+                dc_next_sample_t_ = t;
+                dc_next_second_t_ = t + 1.0;
+                dc_second_max_    = 0;
+            }
+            // The error farthest from 0 of every cycle since the last sample: the curve misses no spike.
+            if (std::llabs(dc.phase_peak_ns) > std::llabs(dc_sample_peak_))
+            {
+                dc_sample_peak_ = dc.phase_peak_ns;
+            }
+            while (t >= dc_next_sample_t_)
+            {
+                dc_next_sample_t_ += SAMPLE_PERIOD_S;
+                dc_phase_history_.push_back(static_cast<float>(dc_sample_peak_) / 1000.0f);
+                dc_sample_peak_ = 0;
+                dc_filt_history_.push_back(static_cast<float>(dc.filtered_error_ns) / 1000.0f);
+                for (std::vector<float>* history : {&dc_phase_history_, &dc_filt_history_})
                 {
-                    dc_filt_history_.erase(dc_filt_history_.begin(), dc_filt_history_.end() - MAX_SAMPLES);
+                    if (history->size() > MAX_SAMPLES)
+                    {
+                        history->erase(history->begin(), history->end() - MAX_SAMPLES);
+                    }
                 }
             }
 
-            if (ImGui::BeginTable("##dc_tiles", 4, ImGuiTableFlags_SizingStretchSame))
+            dc_second_max_ = std::max<int64_t>(dc_second_max_, std::llabs(dc.phase_peak_ns));
+            if (t >= dc_next_second_t_)
             {
-                char value[32];
+                dc_next_second_t_ = t + 1.0;
+                dc_maxima_.push_back(dc_second_max_);
+                dc_second_max_ = 0;
+                if (dc_maxima_.size() > MAX_SECONDS)
+                {
+                    dc_maxima_.pop_front();
+                }
+            }
+            if (ImGui::BeginTable("##dc_tiles", 2, ImGuiTableFlags_SizingStretchSame))
+            {
+                std::string last = "-";
+                std::string all  = "-";
+                if (not dc_maxima_.empty())
+                {
+                    last = phaseText(dc_maxima_.back());
+                    all  = phaseText(*std::max_element(dc_maxima_.begin(), dc_maxima_.end()));
+                }
                 ImGui::TableNextColumn();
-                std::snprintf(value, sizeof(value), "%+lld ns", static_cast<long long>(dc_disp_phase_ns_));
-                tile("Phase error, this cycle", value);
+                tile("Largest error, last second", last.c_str());
                 ImGui::TableNextColumn();
-                std::snprintf(value, sizeof(value), "%+lld ns", static_cast<long long>(dc_disp_filt_ns_));
-                tile("Filtered error", value);
-                ImGui::TableNextColumn();
-                std::snprintf(value, sizeof(value), "%lld ns", static_cast<long long>(dc.phase_peak_ns));
-                tile("Recent peak", value);
-                ImGui::SetItemTooltip("Largest phase error lately; it decays over about a second");
-                ImGui::TableNextColumn();
-                std::snprintf(value, sizeof(value), "%llu", static_cast<unsigned long long>(dc.samples));
-                tile("Samples", value);
+                tile("Largest error, last 20 s", all.c_str());
                 ImGui::EndTable();
             }
 
-            section("Phase error, us", nullptr);
+            beginCard("##phase");
+            muted("Phase error, us");
             ImGui::SameLine();
-            ImGui::TextColored(vec(color::ACCENT), "raw");
+            alignRight(ImGui::CalcTextSize("raw").x + ImGui::CalcTextSize("filtered").x + ImGui::CalcTextSize("last 20 s").x + px(56.0f));
+            legend("raw", color::ACCENT);
             ImGui::SameLine();
-            ImGui::TextColored(COLOR_GREEN, "filtered");
-
-            float lo = 0.0f;   // include zero so the target line stays on screen
-            float hi = 0.0f;
-            for (float v : dc_phase_history_)
-            {
-                lo = std::min(lo, v);
-                hi = std::max(hi, v);
-            }
-            for (float v : dc_filt_history_)
-            {
-                lo = std::min(lo, v);
-                hi = std::max(hi, v);
-            }
-            float span = hi - lo;
-            if (span < 0.001f)
-            {
-                span = 1.0f;
-            }
-            lo -= span * 0.1f;
-            hi += span * 0.1f;
-
-            ImVec2 const plot_size(-FLT_MIN, px(160.0f));
-            ImGui::PlotLines("##dc_phase", dc_phase_history_.data(), static_cast<int>(dc_phase_history_.size()),
-                             0, nullptr, lo, hi, plot_size);
-            // Overlay the filtered series on the exact graph area PlotLines just used.
-            if (dc_filt_history_.size() >= 2)
-            {
-                ImVec2 const rmin = ImGui::GetItemRectMin();
-                ImVec2 const rmax = ImGui::GetItemRectMax();
-                ImGuiStyle const& style = ImGui::GetStyle();
-                float const gx0 = rmin.x + style.FramePadding.x;
-                float const gy0 = rmin.y + style.FramePadding.y;
-                float const gw  = (rmax.x - style.FramePadding.x) - gx0;
-                float const gh  = (rmax.y - style.FramePadding.y) - gy0;
-                ImDrawList* dl = ImGui::GetWindowDrawList();
-                size_t const m = dc_filt_history_.size();
-                float const dx = gw / static_cast<float>(m - 1);
-                for (size_t i = 1; i < m; ++i)
-                {
-                    float const ya = gy0 + gh * (1.0f - (dc_filt_history_[i - 1] - lo) / (hi - lo));
-                    float const yb = gy0 + gh * (1.0f - (dc_filt_history_[i]     - lo) / (hi - lo));
-                    dl->AddLine(ImVec2(gx0 + dx * (i - 1), ya), ImVec2(gx0 + dx * i, yb), color::OK, 1.4f);
-                }
-            }
-
-            if (onSimulator())
-            {
-                row("Master jitter (us)");
-                if (ImGui::SliderInt("##master_jitter", &dc_master_jitter_us_, 0, 200))
-                {
-                    session_.setMasterJitter(static_cast<int64_t>(dc_master_jitter_us_) * 1000);
-                }
-                ImGui::SetItemTooltip("Delays each cyclic frame by a random 0..N us so the sampled\n"
-                                      "DC phase is perturbed and the PLL must correct it.");
-#ifdef __linux__
-                char const* sim_reason = nullptr;
-                if (not sim_proc_.running())
-                {
-                    sim_reason = "Needs the simulator running";
-                }
-                row("Sim clock jitter (us)", sim_reason != nullptr);
-                beginGreyed(sim_reason);
-                if (ImGui::SliderInt("##sim_jitter", &dc_sim_jitter_us_, 0, 200))
-                {
-                    sim_proc_.setClockJitter(0, static_cast<int64_t>(dc_sim_jitter_us_) * 1000);
-                }
-                endGreyed(sim_reason);
-                if (sim_reason == nullptr)
-                {
-                    ImGui::SetItemTooltip("Adds zero-mean noise to the simulated reference slave's\n"
-                                          "reported DC system time (node 0).");
-                }
-#endif
-            }
+            legend("filtered", color::OK);
+            ImGui::SameLine();
+            muted("last 20 s");
+            chart(px(190.0f), MAX_SAMPLES, {{color::ACCENT, dc_phase_history_}, {color::OK, dc_filt_history_}});
+            endCard();
         }
 
         void devicePage()
@@ -2301,6 +2368,18 @@ namespace kickcat::kickui
             if (slave->isMotor())
             {
                 pill("DS402", Tone::busy);
+                ImGui::SameLine();
+            }
+            Device const* reference = dcReference();
+            if (dc_enable_ and (reference != nullptr) and (reference->index == slave->index))
+            {
+                pill("DC reference", Tone::idle);
+                ImGui::SetItemTooltip("The first slave with distributed clocks: the others follow its time");
+                ImGui::SameLine();
+            }
+            if (not (slave->has_coe or slave->has_foe or slave->has_eoe))
+            {
+                pill("No mailbox", Tone::idle);
                 ImGui::SameLine();
             }
             if (slave->has_coe)
@@ -2384,6 +2463,10 @@ namespace kickcat::kickui
                 uint16_t const code = snap->slaves[slave->index].stats.al_status_code;
                 ImGui::Text("AL status 0x%04X, %s: the slave reports an error in %s. Request a state to acknowledge it.",
                             code, ALStatus_to_string(code), stateLabel(al));
+                if (smallButton("Acknowledge", Look::plain, nullptr, "Request the state the slave fell back to, with the acknowledge bit"))
+                {
+                    slave->requestState(al & AL_STATE_MASK);
+                }
                 endBox();
             }
             std::string state_error = session_.stateActionError(slave->index);
@@ -2394,89 +2477,178 @@ namespace kickcat::kickui
                 endBox();
             }
 
-            if (slave->has_coe)
-            {
-                ProfileInfo const& detected = profileInfo(slave->detected_profile);
-                if (fold("Profile"))
-                {
-                    // Slot 0 is "Auto" (follow detection), then one entry per selectable profile.
-                    auto const& profiles = selectableProfiles();
-                    std::vector<char const*> labels{"Auto"};
-                    int current_profile = 0;
-                    for (size_t i = 0; i < profiles.size(); ++i)
-                    {
-                        labels.push_back(profiles[i].name);
-                        if (profiles[i].profile == slave->forced_profile)
-                        {
-                            current_profile = static_cast<int>(i + 1);
-                        }
-                    }
-                    row("Profile");
-                    ImGui::SetNextItemWidth(px(180.0f));
-                    char const* locked = nullptr;
-                    if (session_.isOperatingAny() or bus_pending_)
-                    {
-                        locked = "Set the bus to PRE-OP first: the running mapping uses this profile";
-                    }
-                    beginGreyed(locked);
-                    bool const changed = ImGui::Combo("##profile", &current_profile, labels.data(), static_cast<int>(labels.size()));
-                    endGreyed(locked);
-                    if (changed)
-                    {
-                        if (current_profile == 0)
-                        {
-                            slave->forceProfile(Profile::Unknown);
-                        }
-                        else
-                        {
-                            slave->forceProfile(profiles[current_profile - 1].profile);
-                        }
-                        // An included slave carries the config of its old profile: include it again.
-                        if (slave->isConfigured())
-                        {
-                            slave->unconfigureSlave();
-                            if (slave->isMotor())
-                            {
-                                slave->configureSlave(defaultMotorConfig());
-                            }
-                            else
-                            {
-                                slave->includeSlave();
-                            }
-                        }
-                    }
-                    ImGui::SameLine();
-                    char detected_text[96];
-                    std::snprintf(detected_text, sizeof(detected_text), "detected: %s", detected.name);
-                    muted(detected_text);
-                }
-            }
-
             // Scope panel widget IDs by slave so per-widget ImGui state (text
             // edits, table scroll) does not bleed across slave selection.
             ImGui::PushID(slave->index);
-            int applicable = 0;
             if (ImGui::BeginTabBar("##panels"))
             {
-                for (auto& panel : panelsFor(slave->index))
+                auto tab = [&](Panel& panel)
                 {
-                    if (not panel->appliesTo(*slave))
+                    if (panel.appliesTo(*slave) and ImGui::BeginTabItem(panel.title()))
                     {
-                        continue;
-                    }
-                    ++applicable;
-                    if (ImGui::BeginTabItem(panel->title()))
-                    {
-                        panel->render(session_, *slave);
+                        panel.render(session_, *slave);
                         ImGui::EndTabItem();
                     }
+                };
+                auto& panels = panelsFor(slave->index);
+                tab(*panels.front());   // Motor
+                if (ImGui::BeginTabItem("Overview"))
+                {
+                    overview(*slave);
+                    ImGui::EndTabItem();
+                }
+                for (std::size_t i = 1; i < panels.size(); ++i)
+                {
+                    tab(*panels[i]);
                 }
                 ImGui::EndTabBar();
             }
             ImGui::PopID();
-            if (applicable == 0)
+        }
+
+        void overview(Device& slave)
+        {
+            float const gap   = px(14.0f);
+            float const total = ImGui::GetContentRegionAvail().x;
+            float left  = total;
+            float right = total;
+            bool const side_by_side = total >= px(700.0f);
+            if (side_by_side)
             {
-                note("Nothing more to show for this slave: it has no CoE mailbox and no process data to inspect.");
+                left  = (total - gap) * 0.55f;
+                right = total - gap - left;
+            }
+            auto value = [](char const* label, std::string const& text)
+            {
+                row(label);
+                ImGui::TextUnformatted(text.c_str());
+            };
+            auto hex = [](uint32_t number)
+            {
+                char text[16];
+                std::snprintf(text, sizeof(text), "0x%08X", number);
+                return std::string(text);
+            };
+
+            beginCard("##identity", left);
+            muted("Identity");
+            value("Name", slave.name);
+            value("Vendor", hex(slave.vendor_id));
+            value("Product", hex(slave.product_code));
+            value("Station address", std::to_string(slave.address));
+            std::string mailbox;
+            for (auto const& [present, name] : {std::pair{slave.has_coe, "CoE"}, std::pair{slave.has_foe, "FoE"}, std::pair{slave.has_eoe, "EoE"}})
+            {
+                if (present)
+                {
+                    if (not mailbox.empty())
+                    {
+                        mailbox += ", ";
+                    }
+                    mailbox += name;
+                }
+            }
+            if (mailbox.empty())
+            {
+                mailbox = "None";
+            }
+            value("Mailbox", mailbox);
+            char const* clocks = "No";
+            if (slave.has_dc)
+            {
+                clocks = "Yes";
+            }
+            value("DC support", clocks);
+            profileRows(slave);
+            endCard();
+
+            if (side_by_side)
+            {
+                ImGui::SameLine(0.0f, gap);
+            }
+            beginCard("##ports", right);
+            muted("Ports");
+            auto const snap = session_.snapshot();
+            if (snap and (slave.index < static_cast<int>(snap->slaves.size())))
+            {
+                SlaveSnapshot const& s = snap->slaves[slave.index];
+                for (int port = 0; port < 4; ++port)
+                {
+                    row(("Port " + std::to_string(port)).c_str());
+                    if (s.port_com[port])
+                    {
+                        ImGui::TextColored(COLOR_GREEN, "up");
+                    }
+                    else
+                    {
+                        ImGui::TextDisabled("not linked");
+                    }
+                    char counters[64];
+                    std::snprintf(counters, sizeof(counters), "lost %llu, rx err %llu", static_cast<unsigned long long>(s.stats.lost_total[port]),
+                                  static_cast<unsigned long long>(s.stats.rxerr_total[port]));
+                    ImGui::SameLine();
+                    alignRight(ImGui::CalcTextSize(counters).x);
+                    muted(counters);
+                }
+            }
+            endCard();
+        }
+
+        void profileRows(Device& slave)
+        {
+            ProfileInfo const& detected = profileInfo(slave.detected_profile);
+            row("Profile");
+            if (not slave.has_coe)
+            {
+                ImGui::TextUnformatted("None (no CoE mailbox)");
+                return;
+            }
+            ImGui::Text("%s, detected from 0x1000", detected.name);
+            // Slot 0 is "Auto" (follow detection), then one entry per selectable profile.
+            auto const& profiles = selectableProfiles();
+            std::vector<char const*> labels{"Auto (follow detection)"};
+            int current_profile = 0;
+            for (size_t i = 0; i < profiles.size(); ++i)
+            {
+                labels.push_back(profiles[i].name);
+                if (profiles[i].profile == slave.forced_profile)
+                {
+                    current_profile = static_cast<int>(i + 1);
+                }
+            }
+            row("Override");
+            ImGui::SetNextItemWidth(px(220.0f));
+            char const* locked = nullptr;
+            if (session_.isOperatingAny() or bus_pending_)
+            {
+                locked = "Set the bus to PRE-OP first: the running mapping uses this profile";
+            }
+            beginGreyed(locked);
+            bool const changed = ImGui::Combo("##profile", &current_profile, labels.data(), static_cast<int>(labels.size()));
+            endGreyed(locked);
+            if (changed)
+            {
+                if (current_profile == 0)
+                {
+                    slave.forceProfile(Profile::Unknown);
+                }
+                else
+                {
+                    slave.forceProfile(profiles[current_profile - 1].profile);
+                }
+                // An included slave carries the config of its old profile: include it again.
+                if (slave.isConfigured())
+                {
+                    slave.unconfigureSlave();
+                    if (slave.isMotor())
+                    {
+                        slave.configureSlave(defaultMotorConfig());
+                    }
+                    else
+                    {
+                        slave.includeSlave();
+                    }
+                }
             }
         }
 
@@ -2767,12 +2939,14 @@ namespace kickcat::kickui
 #endif
 
         // DC / soft-PLL panel state (UI thread only). Displayed values are downsampled
-        // (~10 Hz) off the RT loop so they are readable; histories feed the overlaid plot.
+        // off the RT loop so they are readable; histories feed the overlaid plot.
         std::vector<float> dc_phase_history_;      // recent raw phase error (µs)
         std::vector<float> dc_filt_history_;       // recent filtered (EMA) error (µs)
-        double             dc_next_sample_t_ = 0.0;  // next ImGui::GetTime() to sample at
-        int64_t            dc_disp_phase_ns_ = 0;   // held raw value shown as text
-        int64_t            dc_disp_filt_ns_  = 0;   // held filtered value shown as text
+        double             dc_next_sample_t_ = 0.0;  // next ImGui::GetTime() to sample the curve at
+        std::deque<int64_t> dc_maxima_;              // largest |phase error| of each past second (ns)
+        double             dc_next_second_t_ = 0.0;
+        int64_t            dc_sample_peak_   = 0;    // of the point being sampled
+        int64_t            dc_second_max_    = 0;    // of the current second
         int                dc_master_jitter_us_ = 0;  // injected master-side jitter slider
         int                dc_sim_jitter_us_    = 0;  // injected simulator ref-clock jitter slider
 
