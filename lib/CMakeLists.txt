@@ -30,20 +30,20 @@ set(KICKCAT_SOURCES
 )
 
 
+# KICKOS before UNIX: CMake defines both when the KickOS board is a simulated one
 if (KICKOS)
-  # KickOS backend. Time is real; Mutex/ConditionVariable/SharedMemory are throw-if-used
-  # placeholders so the full library still links (see OS/KickOS/*.cc). Must precede the UNIX
-  # branch: the KickOS sim builds on a host where CMake also defines UNIX.
   set(OS_LIB_SOURCES
+    ${CMAKE_CURRENT_SOURCE_DIR}/src/OS/KickOS/Socket.cc
     ${CMAKE_CURRENT_SOURCE_DIR}/src/OS/KickOS/Time.cc
+    ${CMAKE_CURRENT_SOURCE_DIR}/src/OS/KickOS/Timer.cc
     ${CMAKE_CURRENT_SOURCE_DIR}/src/OS/KickOS/Mutex.cc
-    ${CMAKE_CURRENT_SOURCE_DIR}/src/OS/KickOS/ConditionVariable.cc
     ${CMAKE_CURRENT_SOURCE_DIR}/src/OS/KickOS/SharedMemory.cc
+    ${CMAKE_CURRENT_SOURCE_DIR}/src/OS/KickOS/ConditionVariable.cc
+    ${CMAKE_CURRENT_SOURCE_DIR}/src/OS/KickOS/ErrorCode.cc
     ${CMAKE_CURRENT_SOURCE_DIR}/src/OS/KickOS/Filesystem.cc
   )
-  set(OS_LIBRARIES )
-  # Selects the KickOS os_types branch in types.h, for the library and its consumers.
-  set(OS_COMPILE_DEFS KICKOS)
+  set(OS_LIBRARIES KickOS::kickos)
+  set(OS_COMPILE_DEFS KICKOS) # selects os_types.h and the socket, here and in the consumers
 elseif (NUTTX)
   # NuttX is POSIX enough to share the Unix time backend (clock_gettime/clock_nanosleep).
   set(OS_LIB_SOURCES
@@ -190,11 +190,7 @@ target_link_libraries(kickcat ${OS_LIBRARIES})
 
 set_kickcat_properties(kickcat)
 
-if (NOT KICKOS)
-  # master/src/helpers.cc includes TapSocket.h (host-only); the KickOS build
-  # needs the slave path only.
-  add_subdirectory(master)
-endif()
+add_subdirectory(master)
 add_subdirectory(slave)
 
 # Host-only simulation support; needs the ESI parser + JSON. Built with the

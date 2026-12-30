@@ -1,0 +1,18 @@
+version: 1
+board: frdmk64f
+stdout: kernel
+ends: main
+heap: 65536
+dma: { /raw/enet: 25088 } # two rings of 8 frames
+
+tasks:
+  - name: main
+    program: main
+    args: [-i, /dev/eth0, --timeout, "20"]
+    stack: 8192
+    priority: 10
+    ceiling: 10
+    devices: [/raw/enet]
+    accepts: [bus_master, coarse_gate, device_not_isolated]
+    watches: [/dev/eth0]
+    budgets: { threads: 1 }

@@ -1,16 +1,15 @@
-// KickOS ConditionVariable backend: not implemented yet. Every operation throws so the full
-// library links for KickOS while the real primitive is written. Construction does not throw.
-#include "OS/ConditionVariable.h"
-#include "Error.h"
+#include <kickos/kos.h>
+#include <kickos/sys/errno.h>
 
-// Throw-only placeholders: -Wmissing-noreturn is expected until the real backend lands.
-#pragma GCC diagnostic ignored "-Wmissing-noreturn"
+#include "Error.h"
+#include "OS/ConditionVariable.h"
+#include "OS/KickOS/ErrorCode.h"
 
 namespace kickcat
 {
     ConditionVariable::ConditionVariable(os_cond* cond)
         : pcond_(cond)
-        , cond_(0)
+        , cond_(KOS_COND_INIT)
     {
         if (cond == nullptr)
         {
@@ -18,25 +17,52 @@ namespace kickcat
         }
     }
 
+
     ConditionVariable::~ConditionVariable() = default;
+
 
     void ConditionVariable::init()
     {
-        THROW_ERROR("ConditionVariable::init() not implemented on KickOS");
+        *pcond_ = KOS_COND_INIT;
     }
 
-    void ConditionVariable::wait(Mutex&, std::function<bool(void)>)
+
+    void ConditionVariable::wait(Mutex& mutex, std::function<bool(void)> stopWaiting)
     {
-        THROW_ERROR("ConditionVariable::wait() not implemented on KickOS");
+        while (not stopWaiting())
+        {
+            int rc = kos_cond_wait(pcond_, mutex.pmutex_, KOS_NEVER);
+            if (rc < 0)
+            {
+                THROW_KICKOS_ERROR("kos_cond_wait()", rc);
+            }
+        }
     }
 
-    int ConditionVariable::wait_until(Mutex&, nanoseconds, std::function<bool(void)>)
+
+    int ConditionVariable::wait_until(Mutex& mutex, nanoseconds timeout, std::function<bool(void)> stopWaiting)
     {
-        THROW_ERROR("ConditionVariable::wait_until() not implemented on KickOS");
+        kos_monotonic_t const deadline = kos::after(timeout);
+
+        while (not stopWaiting())
+        {
+            int rc = kos_cond_wait(pcond_, mutex.pmutex_, deadline);
+            if (rc < 0)
+            {
+                return toErrno(rc);
+            }
+        }
+
+        return 0;
     }
+
 
     void ConditionVariable::signal()
     {
-        THROW_ERROR("ConditionVariable::signal() not implemented on KickOS");
+        int rc = kos_cond_signal(pcond_);
+        if (rc < 0)
+        {
+            THROW_KICKOS_ERROR("kos_cond_signal()", rc);
+        }
     }
 }

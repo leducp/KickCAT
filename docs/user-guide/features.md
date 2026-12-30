@@ -110,16 +110,17 @@ See [Tools](tools.md) for the `eeprom` CLI and the EEPROM editor GUI.
 
 ## Platforms
 
-The master and slave run on different layers: the master is a host OS process,
-while the slave is the stack running on an RTOS against an ESC.
+The master and slave run on different layers: the master is usually a host OS
+process, while the slave is the stack running on an RTOS against an ESC.
 
-### Master (host operating system)
+### Master
 
 | OS         | Architecture | Status                                       |
 |------------|--------------|----------------------------------------------|
 | Linux      | x86-64       | Supported; RT-PREEMPT recommended for real-time |
 | PikeOS 5.1 | ARMv8        | Supported                                    |
 | Windows    | x86-64       | Tools and testing only (not real-time)       |
+| KickOS     | ARMv7-M      | Experimental: XMC4800 Relax Kit, Freedom K64F |
 
 ### Slave (OS + ESC hardware)
 

@@ -1,0 +1,18 @@
+version: 1
+board: xmc4800-relax
+stdout: kernel
+ends: main
+heap: 53248 # with the data of the program, one 64 KB region of the MPU
+dma: { /raw/eth0: 32768 } # two rings of 8 frames, rounded up to a power of two for the MPU
+
+tasks:
+  - name: main
+    program: main
+    args: [-i, /dev/eth0, --timeout, "20"]
+    stack: 8192
+    priority: 10
+    ceiling: 10
+    devices: [/raw/eth0]
+    accepts: [bus_master]
+    watches: [/dev/eth0]
+    budgets: { threads: 1 }

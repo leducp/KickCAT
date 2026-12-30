@@ -37,7 +37,7 @@ flowchart TB
 | Emulation | A software ESC and network, the loopback and shared-memory sockets, and slaves built from JSON files | `lib/slave/`, `lib/include/kickcat/`, `lib/simulation/` |
 
 Everything builds into the `kickcat` library, except the simulation helpers, which build into
-`kickcat_simulation`. The KickOS build leaves the master out.
+`kickcat_simulation`.
 
 ## The swappable boundaries
 

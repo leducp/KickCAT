@@ -11,7 +11,7 @@
 
 | Target | Contents | Built when |
 |---|---|---|
-| `kickcat` | The shared protocol code, the slave stack and the master stack | Always; the KickOS build leaves the master out |
+| `kickcat` | The shared protocol code, the slave stack and the master stack | Always |
 | `kickcat_simulation` | Slaves built from JSON files, device models, topologies | On Linux and Windows, with the `simulation` option and the ESI parser |
 | Python module `kickcat` | Bindings of the master | When building the Python package |
 

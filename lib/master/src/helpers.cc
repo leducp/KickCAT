@@ -15,6 +15,8 @@
 #include "kickcat/OS/Windows/Socket.h"
 #elif __NuttX__
 #include "kickcat/OS/NuttX/Socket.h"
+#elif KICKOS
+#include "kickcat/OS/KickOS/Socket.h"
 #else
 #error "Unsupported platform"
 #endif
