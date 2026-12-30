@@ -1,6 +1,7 @@
 #ifndef KICKCAT_TOOLS_KICKUI_SIMULATOR_H
 #define KICKCAT_TOOLS_KICKUI_SIMULATOR_H
 
+#include <functional>
 #include <memory>
 #include <set>
 #include <string>
@@ -33,6 +34,14 @@ namespace kickcat::kickui
         int node = SimSlave::UNPLUGGED;
         int port = 0;
         bool operator==(SimPort const& other) const { return (node == other.node) and (port == other.port); }
+    };
+
+    // The running simulator, for the views that break its cables (all optional: inactive without one).
+    struct SimHooks
+    {
+        bool running = false;
+        std::set<std::pair<int, int>> const* broken_links = nullptr;   // sim S# pairs (a<b)
+        std::function<void(int, int, bool)>  set_link_broken;          // sim S# pair -> break/heal
     };
 
     // The simulator editor scene: slaves and ring cable, scene persistence, the

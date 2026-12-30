@@ -2,9 +2,7 @@
 #define KICKCAT_TOOLS_KICKUI_TOPOLOGY_VIEW_H
 
 #include <functional>
-#include <set>
 #include <string>
-#include <utility>
 #include <vector>
 
 #include "imgui.h"
@@ -30,14 +28,6 @@ namespace kickcat::kickui
     class TopologyView
     {
     public:
-        // Wiring back into the simulator (all optional: inactive without a sim).
-        struct SimHooks
-        {
-            bool running = false;
-            std::set<std::pair<int, int>> const* broken_links = nullptr;   // sim S# pairs (a<b)
-            std::function<void(int, int, bool)>  set_link_broken;          // sim S# pair -> break/heal
-        };
-
         struct Context
         {
             BusSession&              session;

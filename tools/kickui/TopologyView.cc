@@ -560,7 +560,11 @@ namespace kickcat::kickui
             {
                 SimSlave const& s = context.scene.slaves[i];
                 char line[320];   // sized for the 256-byte config path
-                if (s.parent < 0)
+                if (s.parent == SimSlave::UNPLUGGED)
+                {
+                    std::snprintf(line, sizeof(line), "S%d  cfg=%s  not plugged\n", i, s.config);
+                }
+                else if (s.parent < 0)
                 {
                     std::snprintf(line, sizeof(line), "S%d  cfg=%s  parent=master  port=0\n", i, s.config);
                 }
