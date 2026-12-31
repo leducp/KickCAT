@@ -9,6 +9,7 @@ namespace kickcat
 {
     /// Raw EtherCAT frames over an Ethernet port of the board, which the calling task drives itself.
     /// The composition gives the task the port's device, its DMA memory, and the port in `watches`.
+    /// The thread that opens the socket is the one that reads it.
     class Socket final : public AbstractSocket
     {
     public:

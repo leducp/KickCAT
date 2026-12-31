@@ -17,8 +17,20 @@ namespace kickcat
     {
         close();
 
-        struct kos_spi_bus_config const config{};
-        int32_t rc = kos_spi_bus_open(&bus_, device.c_str(), &config);
+        int32_t rc;
+        struct kos_spi_bus_config config{};
+        config.events = kos_grant_watch(device.c_str()); // 0 where the driver of the bus polls
+        if (config.events != 0)
+        {
+            // This thread becomes the one that waits for the interrupts of the bus
+            rc = kos_notify_bind(kos_grant_notify("/init/events"));
+            if (rc < 0)
+            {
+                THROW_KICKOS_ERROR("kos_notify_bind()", rc);
+            }
+        }
+
+        rc = kos_spi_bus_open(&bus_, device.c_str(), &config);
         if (rc < 0)
         {
             THROW_KICKOS_ERROR("kos_spi_bus_open()", rc);

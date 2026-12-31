@@ -26,11 +26,15 @@ namespace kickcat
 
     void Mutex::lock()
     {
-        // As std::mutex: when the holder died, every lock() throws EOWNERDEAD until the next init()
-        int rc = kickos_mutex_take(pmutex_, KOS_NEVER.ns, KOS_LIMIT_MONOTONIC);
+        int rc = kos_mutex_lock(pmutex_, KOS_NEVER);
+        if (rc == -KOS_EOWNERDEAD)
+        {
+            // The previous holder died, and the mutex IS held now
+            kos_mutex_unlock(pmutex_);
+        }
         if (rc < 0)
         {
-            THROW_KICKOS_ERROR("kickos_mutex_take()", rc);
+            THROW_KICKOS_ERROR("kos_mutex_lock()", rc);
         }
     }
 
@@ -47,7 +51,12 @@ namespace kickcat
 
     bool Mutex::tryLock()
     {
-        int rc = kickos_mutex_take(pmutex_, KOS_POLL.ns, KOS_LIMIT_MONOTONIC);
+        int rc = kos_mutex_lock(pmutex_, KOS_POLL);
+        if (rc == -KOS_EOWNERDEAD)
+        {
+            // The previous holder died, and the mutex IS held now
+            kos_mutex_unlock(pmutex_);
+        }
         if (rc < 0)
         {
             // EDEADLK: the caller already holds it
@@ -55,7 +64,7 @@ namespace kickcat
             {
                 return false;
             }
-            THROW_KICKOS_ERROR("kickos_mutex_take()", rc);
+            THROW_KICKOS_ERROR("kos_mutex_lock()", rc);
         }
 
         return true;

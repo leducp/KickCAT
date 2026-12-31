@@ -28,7 +28,7 @@ namespace kickcat
 
     std::vector<NetworkInterface> listInterfaces()
     {
-        return {}; // KickOS does not tell a program the names of the ports of the board
+        return {}; // TODO: KickOS has no call yet that lists the Ethernet ports of the board
     }
 
     Socket::Socket(uint16_t depth)
@@ -41,7 +41,8 @@ namespace kickcat
     {
         close();
 
-        // Where the kernel signals what the composition lists in `watches`
+        // The interrupts of the port raise a bit in the events of the task. read() sleeps until then: this thread
+        // becomes the one that waits for them
         int32_t rc = kos_notify_bind(kos_grant_notify("/init/events"));
         if (rc < 0)
         {
