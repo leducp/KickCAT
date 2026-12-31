@@ -34,7 +34,7 @@ namespace kickcat
         bool refreshLink();
 
         struct kos_eth port_{};
-        uint32_t event_{0}; // what the port raises in /init/events
+        uint32_t event_{0}; // what the port raises in /self/events
         uint16_t depth_;
         nanoseconds timeout_{0};
     };

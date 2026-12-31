@@ -23,7 +23,7 @@ namespace kickcat
         if (config.events != 0)
         {
             // This thread becomes the one that waits for the interrupts of the bus
-            rc = kos_notify_bind(kos_grant_notify("/init/events"));
+            rc = kos_notify_bind(kos_grant_notify("/self/events"));
             if (rc < 0)
             {
                 THROW_KICKOS_ERROR("kos_notify_bind()", rc);
