@@ -9,7 +9,7 @@ namespace kickcat
 {
     /// Raw EtherCAT frames over an Ethernet port of the board, which the calling task drives itself.
     /// The composition gives the task the port's device, its DMA memory, and the port in `watches`.
-    /// The thread that opens the socket is the one that reads it.
+    /// One thread at a time uses the socket.
     class Socket final : public AbstractSocket
     {
     public:
@@ -34,7 +34,6 @@ namespace kickcat
         bool refreshLink();
 
         struct kos_eth port_{};
-        uint32_t event_{0}; // what the port raises in /self/events
         uint16_t depth_;
         nanoseconds timeout_{0};
     };

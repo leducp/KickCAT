@@ -49,7 +49,7 @@ namespace kickcat
             int rc = kos_cond_wait(pcond_, mutex.pmutex_, deadline);
             if (rc < 0)
             {
-                return toErrno(rc);
+                return -rc;
             }
         }
 

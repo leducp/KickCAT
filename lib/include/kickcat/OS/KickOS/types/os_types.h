@@ -8,7 +8,7 @@ namespace kickcat
     using os_mutex  = kos_mutex_t;
     using os_cond   = kos_cond_t;
     using os_sem    = kos_sem_t;
-    using os_shm    = kos_window_t;
+    using os_shm    = struct kos_window;
     using os_thread = kos_thread_t;
     using os_pid    = kos_task_t;
 

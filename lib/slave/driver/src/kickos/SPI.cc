@@ -1,11 +1,6 @@
 #include "kickcat/kickos/SPI.h"
 #include "kickcat/OS/KickOS/ErrorCode.h"
 
-#include <algorithm>
-#include <cstring>
-
-#include <kickos/kos.h>
-
 namespace kickcat
 {
     SPI::~SPI()
@@ -17,20 +12,7 @@ namespace kickcat
     {
         close();
 
-        int32_t rc;
-        struct kos_spi_bus_config config{};
-        config.events = kos_grant_watch(device.c_str()); // 0 where the driver of the bus polls
-        if (config.events != 0)
-        {
-            // This thread becomes the one that waits for the interrupts of the bus
-            rc = kos_notify_bind(kos_grant_notify("/self/events"));
-            if (rc < 0)
-            {
-                THROW_KICKOS_ERROR("kos_notify_bind()", rc);
-            }
-        }
-
-        rc = kos_spi_bus_open(&bus_, device.c_str(), &config);
+        int32_t rc = kos_spi_bus_open(&bus_, device.c_str(), nullptr);
         if (rc < 0)
         {
             THROW_KICKOS_ERROR("kos_spi_bus_open()", rc);
@@ -50,41 +32,21 @@ namespace kickcat
 
     void SPI::transfer(uint8_t const* data_write, uint8_t* data_read, uint32_t size)
     {
-        // KickOS transfers in place
-        uint8_t buffer[KOS_SPI_XFER_MAX];
-
-        uint32_t done = 0;
-        while (done < size)
+        if (size == 0)
         {
-            uint32_t const len = std::min<uint32_t>(size - done, sizeof(buffer));
-            if (data_write == nullptr)
-            {
-                std::memset(buffer, 0, len);
-            }
-            else
-            {
-                std::memcpy(buffer, data_write + done, len);
-            }
+            return;
+        }
 
-            struct kos_bus_seg const segment{static_cast<uint16_t>(len), 0, 0};
-            int32_t rc = kos_spi_transfer(&handle_, &segment, 1, buffer, len);
-            if (rc < 0)
-            {
-                THROW_KICKOS_ERROR("kos_spi_transfer()", rc);
-            }
-
-            if (data_read != nullptr)
-            {
-                std::memcpy(data_read + done, buffer, len);
-            }
-            done += len;
+        int32_t rc = kos_spi_transfer(&handle_, data_write, data_read, size, KOS_NEVER);
+        if (rc < 0)
+        {
+            THROW_KICKOS_ERROR("kos_spi_transfer()", rc);
         }
     }
 
     void SPI::enableChipSelect()
     {
-        // KickOS wants a deadline. Nobody else waits for this bus: take the longest one.
-        int32_t rc = kos_spi_begin(&handle_, kos::after(std::chrono::milliseconds{KOS_SPI_DEADLINE_MAX_MS}));
+        int32_t rc = kos_spi_begin(&handle_, KOS_NEVER);
         if (rc < 0)
         {
             THROW_KICKOS_ERROR("kos_spi_begin()", rc);
@@ -123,6 +85,6 @@ namespace kickcat
         {
             THROW_KICKOS_ERROR("kos_spi_device_open()", rc);
         }
-        baudrate_ = static_cast<uint32_t>(rc); // what the controller can do, at most what was asked
+        baudrate_ = handle_.hz; // what the controller can do, at most what was asked
     }
 }

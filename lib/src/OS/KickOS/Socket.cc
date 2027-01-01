@@ -46,22 +46,12 @@ namespace kickcat
     {
         close();
 
-        // The interrupts of the port raise a bit in the events of the task. read() sleeps until then: this thread
-        // becomes the one that waits for them
-        int32_t rc = kos_notify_bind(kos_grant_notify("/self/events"));
-        if (rc < 0)
-        {
-            THROW_KICKOS_ERROR("kos_notify_bind()", rc);
-        }
-
-        event_ = kos_grant_watch(ifname.c_str());
-
         struct kos_eth_config config{};
         config.rx_count = depth_;
         config.tx_count = depth_;
         // The port needs an address, but EtherCAT frames are broadcast: any one does
         std::memcpy(config.mac, PRIMARY_IF_MAC, sizeof(config.mac));
-        rc = kos_eth_open(&port_, ifname.c_str(), &config);
+        int32_t rc = kos_eth_open(&port_, ifname.c_str(), &config);
         if (rc < 0)
         {
             THROW_KICKOS_ERROR("kos_eth_open()", rc);
@@ -113,13 +103,13 @@ namespace kickcat
             }
             if (rc != -KOS_EAGAIN)
             {
-                return -toErrno(rc);
+                return rc;
             }
 
-            rc = kos_notify_wait(event_, deadline, nullptr);
+            rc = kos_event_wait(port_.event, deadline, nullptr);
             if (rc < 0)
             {
-                return -toErrno(rc);
+                return rc;
             }
         }
     }
@@ -130,10 +120,6 @@ namespace kickcat
         if ((rc == -KOS_ENETDOWN) and refreshLink())
         {
             rc = kos_eth_send(&port_, frame, static_cast<uint32_t>(frame_size));
-        }
-        if (rc < 0)
-        {
-            return -toErrno(rc);
         }
         return rc;
     }

@@ -13,40 +13,33 @@ namespace kickcat
     void SharedMemory::open(std::string const& name, std::size_t size, void*)
     {
         // The composition declares the region (`shared`) and gives it to the task (`maps`): nothing to create here
-        fd_ = kos_grant_mem(name.c_str());
-        if (kos_window_addr(fd_) == nullptr)
+        std::string path = name;
+        if (path.rfind("/shm/", 0) != 0)
         {
-            std::string path = "/shm";
+            path = "/shm";
             if (name.empty() or (name.front() != '/'))
             {
                 path += '/';
             }
             path += name;
-            fd_ = kos_grant_mem(path.c_str());
-        }
-        if (kos_window_addr(fd_) == nullptr)
-        {
-            THROW_SYSTEM_ERROR_CODE("kos_grant_mem()", ENOENT);
         }
 
-        if (kos_window_size(fd_) < size)
+        int rc = kos_find_memory(path.c_str(), &fd_);
+        if (rc < 0)
+        {
+            THROW_KICKOS_ERROR("kos_find_memory()", rc);
+        }
+        if (fd_.size < size)
         {
             THROW_SYSTEM_ERROR_CODE("the shared region is too small", EINVAL);
         }
-
-        struct kos_window window;
-        int rc = kos_window_get(kos_window_index(fd_), &window);
-        if (rc < 0)
-        {
-            THROW_KICKOS_ERROR("kos_window_get()", rc);
-        }
-        if ((window.flags & KOS_WINDOW_RO) != 0)
+        if ((fd_.flags & KOS_WINDOW_RO) != 0)
         {
             THROW_SYSTEM_ERROR_CODE("the shared region is read-only", EACCES);
         }
 
         size_    = size;
-        address_ = kos_window_addr(fd_);
+        address_ = fd_.address;
     }
 
     void SharedMemory::unlink(std::string const&)

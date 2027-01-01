@@ -39,7 +39,6 @@ if (KICKOS)
     ${CMAKE_CURRENT_SOURCE_DIR}/src/OS/KickOS/Mutex.cc
     ${CMAKE_CURRENT_SOURCE_DIR}/src/OS/KickOS/SharedMemory.cc
     ${CMAKE_CURRENT_SOURCE_DIR}/src/OS/KickOS/ConditionVariable.cc
-    ${CMAKE_CURRENT_SOURCE_DIR}/src/OS/KickOS/ErrorCode.cc
     ${CMAKE_CURRENT_SOURCE_DIR}/src/OS/KickOS/Filesystem.cc
   )
   set(OS_LIBRARIES KickOS::kickos)
