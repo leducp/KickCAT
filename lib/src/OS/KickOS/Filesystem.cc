@@ -1,17 +1,11 @@
-// KickOS filesystem backend: not implemented yet. The predicates throw and everything else fails so the full
-// library links for KickOS; nothing on that target reads files today (EmulatedESC only needs it for the host-side
-// EEPROM loaders).
-#include "Error.h"
+// \brief KickOS has no files
 #include "OS/Filesystem.h"
-
-// Throwing predicates: -Wmissing-noreturn is expected until a real backend lands.
-#pragma GCC diagnostic ignored "-Wmissing-noreturn"
 
 namespace kickcat::filesystem
 {
     namespace
     {
-        unexpected<std::error_code> notImplemented()
+        unexpected<std::error_code> notSupported()
         {
             return unexpected{std::make_error_code(std::errc::function_not_supported)};
         }
@@ -19,51 +13,51 @@ namespace kickcat::filesystem
 
     bool exists(std::string const&)
     {
-        THROW_ERROR("filesystem::exists() not implemented on KickOS");
+        return false;
     }
 
     bool isDirectory(std::string const&)
     {
-        THROW_ERROR("filesystem::isDirectory() not implemented on KickOS");
+        return false;
     }
 
     result<void> createDirectory(std::string const&)
     {
-        return notImplemented();
+        return notSupported();
     }
 
     result<void> removeFile(std::string const&)
     {
-        return notImplemented();
+        return notSupported();
     }
 
     result<void> removeDirectory(std::string const&)
     {
-        return notImplemented();
+        return notSupported();
     }
 
     result<std::vector<Entry>> list(std::string const&)
     {
-        return notImplemented();
+        return notSupported();
     }
 
     result<std::vector<uint8_t>> readFile(std::string const&)
     {
-        return notImplemented();
+        return notSupported();
     }
 
     result<void> writeFile(std::string const&, void const*, std::size_t)
     {
-        return notImplemented();
+        return notSupported();
     }
 
     result<std::vector<uint8_t>> readRegularFile(std::string const&)
     {
-        return notImplemented();
+        return notSupported();
     }
 
     result<void> writeRegularFile(std::string const&, void const*, std::size_t)
     {
-        return notImplemented();
+        return notSupported();
     }
 }

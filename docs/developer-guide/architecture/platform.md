@@ -11,10 +11,10 @@
 
 ## The problem: one stack, many systems
 
-The master runs on Linux and PikeOS. It also runs on Windows for tools and tests.
-The slave runs on NuttX or KickOS on a microcontroller, or on Linux on a Raspberry
-Pi. Each system provides different calls for clocks, raw Ethernet frames, and SPI
-devices.
+The master runs on Linux and PikeOS, and on KickOS on a microcontroller. It also runs
+on Windows for tools and tests. The slave runs on NuttX or KickOS on a
+microcontroller, or on Linux on a Raspberry Pi. Each system provides different calls
+for clocks, raw Ethernet frames, and SPI devices.
 
 The EtherCAT state machine and SDO transfers work the same way on each system.
 Direct OS calls in this code would require `#ifdef` blocks and introduce
@@ -79,10 +79,21 @@ Unit tests link a test `Time.cc`. Each `now()` call advances time by 1 ms, and
 | Windows | Master for tools and tests | Npcap (`pcap`) | Full layer. Not real time. |
 | PikeOS 5.1 | Master (ARMv8) | PikeOS shared buffer input/output (I/O) (`vm_io_sbuf`) | Time, socket and error codes. |
 | NuttX | Slave | none | Shares the Unix time backend. The slave accesses the network through its ESC. |
-| KickOS | Slave (experimental) | none | Platform time source. Mutex, condition variable and shared memory are placeholders that throw if used. |
+| KickOS | Master and slave (experimental) | An Ethernet port of the board, driven by the program itself | Full layer except `Thread`. KickOS has no files: `Filesystem` answers that they are not supported. |
 
-The KickOS example builds outside the KickOS source tree. It finds the installed
-KickOS package and builds KickCAT with the KickOS backend.
+The KickOS examples build outside the KickOS source tree. They find the installed
+KickOS package and build KickCAT with the KickOS backend. On KickOS a file named the
+composition says what each program may use:
+
+- `args` holds the command line, such as `[-i, /dev/eth0]`.
+- `shared` declares the shared memory, and `maps` gives it to a task.
+  `SharedMemory::open()` finds it by its name, with or without `/shm/`. It creates
+  nothing: it throws if the region is absent or too small.
+- A program that takes `tap:client` or `tap:server` needs 512 KiB of shared memory,
+  more than the Freedom K64F and the XMC4800 have.
+
+If a task dies while it holds a `Mutex`, the next `lock()` throws `EOWNERDEAD` instead
+of waiting forever, until `init()` is called again.
 
 On Linux, the master selects the backend from the interface name:
 
@@ -119,8 +130,7 @@ A new OS needs:
 3. The other primitives the target uses: a `Timer` wait if it runs a cyclic master
    loop, `Mutex`, `ConditionVariable`, `Thread` and `SharedMemory` if its
    applications use them. A primitive that is not ready yet can start as a
-   placeholder that throws on use, as the KickOS backend does, so that the library
-   still links.
+   placeholder that throws on use, so that the library still links.
 4. A branch in `lib/CMakeLists.txt` that lists these sources.
 
 Start with the existing backend closest to your target. NuttX provides a slave-only

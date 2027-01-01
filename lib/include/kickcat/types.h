@@ -1,7 +1,7 @@
 #ifndef KICKCAT_TYPES_H
 #define KICKCAT_TYPES_H
 
-// KICKOS first: the KickOS build also defines __unix__ when compiled on a host.
+// KICKOS first: a simulated KickOS board may be built by a compiler that defines __unix__
 #if defined(KICKOS)
 #include "OS/KickOS/types/os_types.h"
 #elif defined(__unix__) || defined(__NuttX__)

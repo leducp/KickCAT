@@ -1,14 +1,18 @@
 #ifndef KICKCAT_OS_KICKOS_OS_TYPES_H
 #define KICKCAT_OS_KICKOS_OS_TYPES_H
 
+#include <kickos/sys.h>
+
 namespace kickcat
 {
-    // Placeholder handles for the not-yet-implemented KickOS IPC backend: Mutex,
-    // ConditionVariable and SharedMemory throw if used (see OS/KickOS/*.cc). Only the
-    // types referenced by code compiled for KickOS are defined here.
-    using os_mutex = int;
-    using os_cond  = int;
-    using os_shm   = int;
+    using os_mutex  = kos_mutex_t;
+    using os_cond   = kos_cond_t;
+    using os_sem    = kos_sem_t;
+    using os_shm    = struct kos_window;
+    using os_thread = kos_thread_t;
+    using os_pid    = kos_task_t;
+
+    constexpr auto thread_self = kos_thread_self;
 }
 
 #endif

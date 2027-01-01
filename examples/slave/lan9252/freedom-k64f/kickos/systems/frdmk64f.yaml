@@ -1,0 +1,15 @@
+version: 1
+board: frdmk64f
+stdout: kernel
+ends: main
+heap: 32768
+
+tasks:
+  - name: main
+    program: main
+    stack: 8192
+    priority: 10
+    ceiling: 10
+    devices: [/raw/dspi0, /raw/gpio/2] # the SPI bus, and the port of its chip select, PTC4
+    accepts: [coarse_gate, device_not_isolated]
+    budgets: { threads: 1 }

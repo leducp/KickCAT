@@ -1,17 +1,12 @@
-// KickOS Mutex backend: not implemented yet. Every operation throws so the full library
-// links for KickOS while the real primitive is written. Construction does not throw, so a
-// Mutex may be held as a member; the throw happens on first use.
-#include "OS/Mutex.h"
 #include "Error.h"
-
-// Throw-only placeholders: -Wmissing-noreturn is expected until the real backend lands.
-#pragma GCC diagnostic ignored "-Wmissing-noreturn"
+#include "OS/KickOS/ErrorCode.h"
+#include "OS/Mutex.h"
 
 namespace kickcat
 {
     Mutex::Mutex(os_mutex* mutex)
         : pmutex_(mutex)
-        , mutex_(0)
+        , mutex_(KOS_MUTEX_INIT)
     {
         if (mutex == nullptr)
         {
@@ -19,26 +14,60 @@ namespace kickcat
         }
     }
 
+
     Mutex::~Mutex() = default;
+
 
     void Mutex::init()
     {
-        THROW_ERROR("Mutex::init() not implemented on KickOS");
+        *pmutex_ = KOS_MUTEX_INIT;
     }
+
 
     void Mutex::lock()
     {
-        THROW_ERROR("Mutex::lock() not implemented on KickOS");
+        int rc = kos_mutex_lock(pmutex_, KOS_NEVER);
+        if (rc == -KOS_EOWNERDEAD)
+        {
+            // The previous holder died, and the mutex IS held now
+            kos_mutex_unlock(pmutex_);
+        }
+        if (rc < 0)
+        {
+            THROW_KICKOS_ERROR("kos_mutex_lock()", rc);
+        }
     }
+
 
     void Mutex::unlock()
     {
-        THROW_ERROR("Mutex::unlock() not implemented on KickOS");
+        int rc = kos_mutex_unlock(pmutex_);
+        if (rc < 0)
+        {
+            THROW_KICKOS_ERROR("kos_mutex_unlock()", rc);
+        }
     }
+
 
     bool Mutex::tryLock()
     {
-        THROW_ERROR("Mutex::tryLock() not implemented on KickOS");
+        int rc = kos_mutex_lock(pmutex_, KOS_POLL);
+        if (rc == -KOS_EOWNERDEAD)
+        {
+            // The previous holder died, and the mutex IS held now
+            kos_mutex_unlock(pmutex_);
+        }
+        if (rc < 0)
+        {
+            // EDEADLK: the caller already holds it
+            if ((rc == -KOS_EBUSY) or (rc == -KOS_EDEADLK))
+            {
+                return false;
+            }
+            THROW_KICKOS_ERROR("kos_mutex_lock()", rc);
+        }
+
+        return true;
     }
 
 
@@ -47,6 +76,7 @@ namespace kickcat
     {
         mutex_.lock();
     }
+
 
     LockGuard::~LockGuard()
     {
@@ -59,6 +89,7 @@ namespace kickcat
         , owned_(mutex.tryLock())
     {
     }
+
 
     TryLockGuard::~TryLockGuard()
     {

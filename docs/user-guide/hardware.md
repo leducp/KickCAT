@@ -108,6 +108,7 @@ Located in `examples/master/`:
 - **gateway**: EtherCAT mailbox gateway (ETG.8200)
 - **load_esi**: ESI file loading utility
 - **wdc_foot**: CTT conformance example
+- **kickos**: the easycat example on a microcontroller, on KickOS; see its `README.md`
 - **simulated_bus**: in-process master + emulated slave (no hardware) -- see
   [Simulation](simulation.md)
 
@@ -140,7 +141,8 @@ Located in `examples/slave/<pdi-chip>/<board>/<os>/`. Supported boards:
 
 - **XMC4800** (Infineon XMC4800 Relax Kit, NuttX)
 - **Arduino Due** (with EasyCAT shield + LAN9252, NuttX)
-- **Freedom K64F** (NXP Kinetis with LAN9252, NuttX; KickOS is experimental)
+- **Freedom K64F** (NXP Kinetis with LAN9252, NuttX; KickOS is experimental, see the
+  `README.md` of its directory)
 - **Raspberry Pi** (LAN9252 over SPI, Linux; built with the CMake option `RPI`,
   which requires the bcm2835 library)
 

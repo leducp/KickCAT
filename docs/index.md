@@ -119,7 +119,7 @@ what this program does, see [Your first bus](get-started/first-bus.md).
 
 | | Master | Slave |
 |---|---|---|
-| Runs on | Linux (RT-PREEMPT recommended), PikeOS 5.1, Windows (tools and tests) | NuttX, Linux, KickOS (experimental) |
+| Runs on | Linux (RT-PREEMPT recommended), PikeOS 5.1, KickOS (experimental), Windows (tools and tests) | NuttX, Linux, KickOS (experimental) |
 | State machine and process data | Supported | Supported |
 | CoE | SDO, SDO Information, emergencies | Object dictionary, SDO, SDO Information |
 | FoE | Experimental, including firmware update in BOOT | Experimental |
